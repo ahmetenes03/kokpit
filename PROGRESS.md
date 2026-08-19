@@ -10,3 +10,9 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - runlog modülü: append/read/summarize + since filtresi; bozuk satır toleransı.
 - CLI: `kokpit log|runs|summary` (--json destekli). 8 test yeşil. Duman testi geçti.
 - Commit: 246df53. Sıradaki: M2 Claude Code oturum ayrıştırıcı (önce sentetik fikstürler).
+
+## 00:1x UTC — Dilim 2 (M2) — Opus uyguladı, Fable doğruladı
+- claude_sessions.py: savunmacı parser; EVENT_FIELDS sabit sözleşmesi (13 alan), UTC-normalize ts.
+- 3 sentetik fikstür dosyası + 29 test; toplam 37 test yeşil (bağımsız doğrulandı).
+- Karar notu: costUSD yalnız gerçek sayı kabul (tahmini-vs-kayıtlı maliyet dürüstlüğü için).
+- Sıradaki: M3 DuckDB ambarı (Opus'a devredilecek, watermark + idempotent yükleme).

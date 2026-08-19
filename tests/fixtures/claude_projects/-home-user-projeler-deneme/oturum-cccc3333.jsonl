@@ -1,0 +1,5 @@
+{"type":"user","uuid":"cccc3333-0001","sessionId":"oturum-cccc3333","timestamp":"2026-08-18T12:30:00+03:00","cwd":"/home/user/projeler/deneme","toolUseResult":{"stdout":"sentetik arac ciktisi"},"message":{"role":"user","content":"arac sonucu"}}
+{"type":"assistant","uuid":"cccc3333-0002","sessionId":"oturum-cccc3333","timestamp":"2026-08-18T12:30:05+03:00","cwd":"/home/user/projeler/deneme","message":{"role":"assistant","model":"claude-opus-5","usage":{"input_tokens":"7","cache_read_input_tokens":2048}}}
+[1, 2, 3]
+{"type":"system","uuid":"cccc3333-0003","sessionId":"oturum-cccc3333","timestamp":"2026-08-18T12:30:06+03:00","content":"sentetik hook kaydi"}
+{"type":"assistant","uuid":"cccc3333-0004","sessionId":"oturum-cccc3333","timestamp":"2026-08-18T12:31:00+03:00","cwd":"/home/user/projeler/deneme","isSidechain":true,"costUSD":null,"message":{"role":"assistant","model":"claude-haiku-4-5","usage":{}}}

@@ -1,0 +1,3 @@
+Bu klasordeki tum dosyalar elle yazilmis sentetik orneklerdir; gercek Claude Code
+verisi degildir. Bu .txt dosyasi bilerek burada: scan_projects_dir yalnizca *.jsonl
+dosyalarini dondurmeli, bunu gormemeli.

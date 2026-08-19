@@ -9,7 +9,7 @@
   },
   "M2_claude_parser": {
     "desc": "parse synthetic Claude Code session fixtures, tolerate drift",
-    "status": "failing"
+    "status": "passing"
   },
   "M3_warehouse_incremental": {
     "desc": "DuckDB load is incremental and idempotent per file",

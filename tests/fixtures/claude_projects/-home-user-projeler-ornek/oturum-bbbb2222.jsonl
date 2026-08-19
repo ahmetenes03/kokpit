@@ -1,0 +1,5 @@
+{"type":"assistant","uuid":"bbbb2222-0001","sessionId":"oturum-bbbb2222","timestamp":"2026-08-17T10:15:30","cwd":"/home/user/projeler/ornek","model":"claude-sonnet-4-5","costUSD":0.0123,"usage":{"input_tokens":40,"output_tokens":900,"cache_read_input_tokens":5000,"cache_creation_input_tokens":1200}}
+{"type":"assistant","uuid":"bbbb2222-0002","sessionId":"oturum-bbbb2222","timestamp":"2026-08-17T10
+{"type":"assistant","uuid":"bbbb2222-0003","sessionId":"oturum-bbbb2222","timestamp":"2026-08-17T10:16:00","cwd":"/home/user/projeler/ornek","costUSD":"0.02","message":{"role":"assistant","usage":{"input_tokens":7,"output_tokens":210,"cache_read_input_tokens":1500,"cache_creation_input_tokens":0}}}
+{"type":"assistant","uuid":"bbbb2222-0004","sessionId":"oturum-bbbb2222","timestamp":"2026-08-17T10:16:30","usage":null,"message":{"role":"assistant","model":"claude-sonnet-4-5"}}
+{"type":"assistant","timestamp":"2026-08-17T10:17:00","message":{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":11,"output_tokens":33,"cache_read_input_tokens":0,"cache_creation_input_tokens":64}}}
