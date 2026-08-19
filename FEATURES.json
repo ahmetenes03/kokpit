@@ -1,0 +1,26 @@
+{
+  "M1_runlog_append": {
+    "desc": "kokpit log appends valid JSONL record",
+    "status": "passing"
+  },
+  "M1_runlog_query": {
+    "desc": "kokpit runs/summary aggregates correctly, skips malformed",
+    "status": "passing"
+  },
+  "M2_claude_parser": {
+    "desc": "parse synthetic Claude Code session fixtures, tolerate drift",
+    "status": "failing"
+  },
+  "M3_warehouse_incremental": {
+    "desc": "DuckDB load is incremental and idempotent per file",
+    "status": "failing"
+  },
+  "M4_reports": {
+    "desc": "daily/models/projects reports correct on fixtures, --json works",
+    "status": "failing"
+  },
+  "M5_docs_review": {
+    "desc": "README/AGENTS/kurulum docs + adversarial review findings addressed",
+    "status": "failing"
+  }
+}
