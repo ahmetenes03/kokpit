@@ -30,6 +30,42 @@ positional arguments:
     report              aggregates over the warehouse
 ```
 
+## Gerçek veri olmadan dene (demo)
+
+Henüz Claude Code oturumun yoksa sentetik bir ağaç üret ve zincirin tamamını çalıştır.
+Üreteç yalnızca stdlib kullanır, kokpit'i içe aktarmaz — kurulumdan önce de çalışır:
+
+```
+$ python scripts/demo_data.py --out /tmp/kokpit-deneme/projects --days 14 --seed 42
+out       /tmp/kokpit-deneme/projects
+          3 projects, 9 session files, 185 events, 5 malformed lines
+window    2026-08-06 .. 2026-08-19 (14 days, seed 42)
+next      set KOKPIT_CLAUDE_DIR to the path above, then run: kokpit ingest
+
+$ export KOKPIT_HOME=/tmp/kokpit-deneme/home KOKPIT_CLAUDE_DIR=/tmp/kokpit-deneme/projects
+$ kokpit ingest
+db        /tmp/kokpit-deneme/home/kokpit.duckdb
+runlog    0 runs (0 malformed skipped)
+claude    /tmp/kokpit-deneme/projects
+          9 files seen, 9 loaded, 0 unchanged
+          185 events, 5 parse errors
+
+$ kokpit report daily          # aşağıda 9 satırın ilki ve sonuncusu
+day         events     in     out    cache_r  cache_w  cache_share        cost
+----------  ------  -----  ------  ---------  -------  -----------  ----------
+2026-08-07      15    392  14,484    669,191   14,705        0.999  ~$0.2485+?
+2026-08-19      18    777  22,639    722,595   10,417        0.999    ~$0.4587
+```
+
+Beklenen şekil: son 14 günün çoğunda bir satır (bugün dahil), `in` üç haneli, `cache_r`
+yüz binler — yani ~%99 cache payı, gerçek trafiğin şekli; maliyet `~$…` (tahmin karıştı)
+ve bazı satırlarda `+?` (ağaca kasten fiyatlanamayan bir model karıştırıldı). `parse errors`
+sıfır değildir: bozuk satırlar da bilerek üretilir, sayılır, çökme sebebi olmaz. Sayılar
+tohuma ve o günün tarihine göre değişir; aynı `--seed` aynı ağacı yazar. `report models`,
+`report projects` ve `report runs` de aynı ağaçta çalışır. Veri tamamen sahtedir (proje
+adları `ornek`, oturumlar uydurma) — gerçek bir `~/.claude` ağacının içine yazmayı üreteç
+reddeder.
+
 ## İki veri akışı
 
 ```
@@ -93,6 +129,12 @@ Yüklenen her dosya stderr'e bir satır düşer (`yükleniyor: <dosya> (<n> even
 reddettiği dosya `yüklenemedi: <yol>` ile bildirilir ve **yalnızca o dosya** atlanır, kaynaktan
 silinmiş dosyaların satırları da bu sırada ambardan düşer.
 
+Kokpit kendi yutumunu da runlog'a yazar (`task=kokpit ingest`, `agent=kokpit`, süre ve
+dosya/olay sayıları `meta`'da; reddedilen dosya varsa `partial`): kokpit kendi işini de
+ölçer. Kayıt yutum bittikten *sonra* eklenir, yani ambara bir sonraki yutumda girer —
+dogfooding, özyineleme değil. Kapatmak için `kokpit ingest --no-self-log`; runlog yazılamazsa
+stderr'e uyarı düşer, yutum yine başarılıdır.
+
 ```
 $ kokpit report daily
 day         events  in    out  cache_r  cache_w  cache_share        cost
@@ -139,4 +181,4 @@ sayılmaz, fiyatlanmaz ve `+?` ile bildirilir.
 - `AGENTS.md` — bu depoda çalışacak ajanlar için kurallar
 - `SPEC.md` — kapsam ve hedef-dışı listesi; `CHANGELOG.md` — sürüm geçmişi
 
-Testler: `python -m pytest -q` (134 test). Yeşil değilse özellik "bitti" sayılmaz.
+Testler: `python -m pytest -q` (154 test). Yeşil değilse özellik "bitti" sayılmaz.

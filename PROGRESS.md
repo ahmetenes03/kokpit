@@ -36,3 +36,8 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
   düzeltildi + her birine regresyon testi; 17/17 mutasyon yakalandı. 134 test yeşil (-W error dahil).
 - Fable bağımsız probe: cp1252 pipe çökmüyor; yedek-klasör kopyası çift saymıyor (8 event sabit).
 - Sıradaki: B1 demo veri üreteci, B2 dogfood runlog, B3 gece raporu + zip teslim.
+
+## 05:2x UTC+3 — Dilim 6 (B1+B2+B3) — kapanış
+- B1: demo_data.py (deterministik, .claude-koruması) + 15 test. B2: dogfood self-log + 5 test. 154 yeşil.
+- Fable uçtan uca: demo→ingest(192 event)→rapor→self-log zinciri doğrulandı.
+- B3: gece raporu yazıldı, zip hazırlanıyor. Gece vardiyası tamamlandı — kullanıcı dönene kadar döngü durduruluyor.

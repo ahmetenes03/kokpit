@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -75,14 +76,18 @@ def _cmd_summary(args: argparse.Namespace) -> int:
 def _cmd_ingest(args: argparse.Namespace) -> int:
     root = Path(args.claude_dir) if args.claude_dir else claude_projects_dir()
     db = db_path()
+    started = time.perf_counter()
     con = wh.connect(db)
     try:
         runs = wh.ingest_runlog(con, runlog_path())
         claude = wh.ingest_claude(con, root, on_file=_loading_line)
     finally:
         con.close()
+    elapsed_ms = round((time.perf_counter() - started) * 1000)
     for path in claude["failed_files"]:  # stderr: the summary says how many, this says which
         print(f"yüklenemedi: {_sanitize(path)}", file=sys.stderr)
+    if not args.no_self_log:
+        _self_log(claude, elapsed_ms)
     summary = {"db": str(db), "claude_dir": str(root), "runlog": runs, "claude": claude}
     if args.json:
         print(json.dumps(summary, ensure_ascii=True, indent=2))
@@ -99,6 +104,29 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     if claude["files_removed"]:
         print(f"          {claude['files_removed']} deleted files pruned")
     return 0
+
+
+def _self_log(claude: dict[str, Any], duration_ms: int) -> None:
+    """Kokpit logs its own ingest into its own runlog — the cockpit measures itself too.
+
+    Written *after* the runlog was loaded into the warehouse, so this record reaches
+    ``fact_runs`` on the *next* ingest instead of during this one: dogfooding, not
+    recursion. Status follows the load: a file the database refused is ``partial``, since
+    the ingest did happen and its numbers are already on stdout. That is also why a runlog
+    that cannot be written is a warning and not a failure — losing kokpit's note about the
+    run must not turn a successful ingest into a red one.
+    """
+    record = rl.RunRecord(
+        task="kokpit ingest",
+        agent="kokpit",
+        status="partial" if claude["files_failed"] else "ok",
+        duration_ms=duration_ms,
+        meta={key: claude[key] for key in ("files_loaded", "events_loaded", "files_failed")},
+    )
+    try:
+        rl.append_run(runlog_path(), record)
+    except OSError as e:
+        print(f"kendi koşu kaydı yazılamadı: {e}", file=sys.stderr)
 
 
 def _loading_line(source_file: str, events: int) -> None:
@@ -245,6 +273,8 @@ def build_parser() -> argparse.ArgumentParser:
     ig = sub.add_parser("ingest", help="load runlog + Claude Code sessions into the warehouse")
     ig.add_argument("--claude-dir", default=None,
                     help="session root (default: KOKPIT_CLAUDE_DIR or ~/.claude/projects)")
+    ig.add_argument("--no-self-log", action="store_true",
+                    help="do not append this ingest to kokpit's own runlog")
     ig.add_argument("--json", action="store_true")
     ig.set_defaults(func=_cmd_ingest)
 

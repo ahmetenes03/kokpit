@@ -296,3 +296,70 @@ def test_commands_are_quiet_on_an_empty_home(tmp_path: Path, monkeypatch, capsys
     _env(tmp_path, monkeypatch)
     assert cli.main(komut) == 0
     assert capsys.readouterr().err == ""
+
+
+# --- dogfooding: yutum kendini runlog'a yazar ---------------------------------
+
+def test_ingest_logs_itself_into_the_runlog(tmp_path: Path, monkeypatch, capsys):
+    home = _env(tmp_path, monkeypatch)
+    assert cli.main(["ingest", "--json"]) == 0
+    ozet = json.loads(capsys.readouterr().out)["claude"]
+
+    (kayit,) = _runlog_lines(home)  # tam olarak bir kayit: kendi kaydi kendini tetiklemiyor
+    assert kayit["task"] == "kokpit ingest" and kayit["agent"] == "kokpit"
+    assert kayit["status"] == "ok" and kayit["error"] == ""
+    assert kayit["meta"] == {a: ozet[a] for a in ("files_loaded", "events_loaded", "files_failed")}
+    assert isinstance(kayit["duration_ms"], int) and kayit["duration_ms"] >= 0
+    assert kayit["cost_usd"] is None  # kokpit'in kendi token maliyeti yok, sifir uydurulmaz
+
+
+def test_a_rejected_file_makes_the_self_record_partial(tmp_path: Path, monkeypatch, capsys):
+    root = tmp_path / "projects" / "-home-user-projeler-bozuk"
+    root.mkdir(parents=True)
+    (root / "oturum-jjjj0000.jsonl").write_text(
+        '{"uuid":"j-1","usage":{"input_tokens":10000000000000000000000000}}\n', encoding="utf-8")
+    home = _env(tmp_path, monkeypatch, root=tmp_path / "projects")
+
+    assert cli.main(["ingest"]) == 0  # yutum devam etti, ama tam degil
+    capsys.readouterr()
+    (kayit,) = _runlog_lines(home)
+    assert kayit["status"] == "partial" and kayit["meta"]["files_failed"] == 1
+
+
+def test_no_self_log_leaves_the_runlog_untouched(tmp_path: Path, monkeypatch, capsys):
+    home = _env(tmp_path, monkeypatch)
+    assert cli.main(["ingest", "--no-self-log"]) == 0
+    assert "files seen" in capsys.readouterr().out  # yutum yine calisti
+    assert not (home / "runlog.jsonl").exists()
+
+
+def test_self_record_shows_up_in_runs_and_in_the_next_ingest(tmp_path: Path, monkeypatch, capsys):
+    """Kayit bu turda degil, bir sonraki yutumda ambara girer: dogfooding, ozyineleme degil."""
+    _env(tmp_path, monkeypatch)
+    assert cli.main(["ingest"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["runs"]) == 0
+    (satir,) = capsys.readouterr().out.splitlines()
+    assert "kokpit ingest" in satir and "kokpit " in satir
+
+    assert cli.main(["ingest", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["runlog"]["rows_loaded"] == 1  # ilk turun kaydi
+    assert cli.main(["report", "runs", "--json"]) == 0
+    (ozet,) = json.loads(capsys.readouterr().out)["rows"]
+    assert ozet["runs"] == 1 and ozet["ok"] == 1 and ozet["runs_with_cost"] == 0
+
+
+def test_a_runlog_that_cannot_be_written_does_not_break_ingest(tmp_path: Path, monkeypatch, capsys):
+    """Kendi kaydini yazamamak basarili bir yutumu kirmizi yapmaz: uyari, cikis kodu degil."""
+    home = _env(tmp_path, monkeypatch)
+
+    def patlayan_kayit(*_args, **_kwargs):
+        raise OSError("disk dolu")
+
+    monkeypatch.setattr(cli.rl, "append_run", patlayan_kayit)
+    assert cli.main(["ingest"]) == 0
+    yakalanan = capsys.readouterr()
+    assert "8 events" in yakalanan.out  # yutum ozeti eksiksiz yazildi
+    assert "kendi koşu kaydı yazılamadı: disk dolu" in yakalanan.err
+    assert not (home / "runlog.jsonl").exists()

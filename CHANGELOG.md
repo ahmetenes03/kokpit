@@ -13,6 +13,13 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
 - `kokpit ingest` yüklediği her dosya için stderr'e ilerleme satırı yazıyor
   (`yükleniyor: <dosya> (<n> events)`), yükleyemediklerini `yüklenemedi: <yol>` ile
   bildiriyor; özet `files_failed` / `failed_files` / `files_removed` taşıyor.
+- `scripts/demo_data.py`: gerçek veri olmadan denemek için sentetik Claude Code oturum
+  ağacı üreteci (yalnızca stdlib, `--out/--days/--seed`, aynı tohum aynı ağaç). Gerçek bir
+  `~/.claude` ağacına yazmayı reddeder; README'de "Gerçek veri olmadan dene (demo)".
+- Dogfooding: `kokpit ingest` kendi koşusunu runlog'a yazıyor (`task=kokpit ingest`,
+  `agent=kokpit`, süre + `meta`'da dosya/olay sayıları, reddedilen dosya varsa `partial`).
+  Kayıt yutumdan sonra eklenir, ambara bir sonraki yutumda girer; runlog yazılamazsa
+  uyarı verilir ama yutum başarılı sayılır. `--no-self-log` ile kapatılır.
 
 ### Düzeltildi
 - **cp1252 konsolunda çökme:** CLI başlarken stdout/stderr'i UTF-8 +
