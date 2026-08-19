@@ -53,12 +53,46 @@ Design rules (from the owner's system principles):
   approximate Aug-2026 prices and an `UNKNOWN` fallback that reports tokens only).
   Reports must label estimated vs recorded cost.
 
+## v0.3 — export, maintenance, eval runner (M6)
+
+- `kokpit export` — every report in one atomically-written JSON document over one shared
+  window: the dashboard feed.
+- **Schema migration on connect**: missing contract columns are ADDed in place; when
+  `raw_claude_events` gained one, watermarks reset so the next ingest backfills. Type
+  drift fails loudly. **`kokpit vacuum`**: prune rows whose source files are gone from
+  disk, whatever scan root loaded them (the deleted-demo-tree broom). `--dry-run` reports
+  without deleting.
+- **Eval runner v0** (`kokpit eval run|list`, `kokpit report evals`; design:
+  docs/eval-tasarim-taslagi.md): golden-set tasks under `evals/tasks/` — `task.md` +
+  `meta.json` (pinned model, allowed_tools default empty, limits) +
+  `expected/assertions.json` (JSON, not the draft's YAML: stdlib rule). Each trial is one
+  `claude -p --output-format json` subprocess in its own scratch cwd, prompt over stdin,
+  output decoded UTF-8. Graders are deterministic (`exit_code`, `contains`,
+  `not_contains`, `regex`); `pass`/`fail`/`error` never fold together. Per-trial rows
+  land in `fact_eval_results` (DDL derived from `EVAL_RESULT_FIELDS`, like the session
+  contract) and in the runlog as `agent="kokpit-eval"` — hidden from the owner's rates
+  exactly like `agent="kokpit"` (`SELF_AGENTS`). Trial artifacts go to
+  `$KOKPIT_HOME/evals/runs/<ts>/`, never into the repo. Reports carry `pass_rate`
+  (exploration) and `pass^k` (reliability) with `k` visible, and recorded-only cost.
+
+### The one sanctioned exception to "never calls a model"
+
+The philosophy above says Kokpit wraps no harness and calls no model. `kokpit eval run`
+is the single, explicit exception: it spawns `claude -p` subprocesses — a documented CLI
+surface, so the "documented, stable surfaces only" rule still holds — and thereby reaches
+the network *through that subprocess*. The exception's scope is exactly that command: no
+other command spawns anything, and the test suite never does (trials in tests run a
+recorded fake selected via `KOKPIT_CLAUDE_BIN`).
+
 ## Explicit non-goals (v0.x)
 
-- No dashboard UI (v0.3, built together in the morning — dataviz rules apply).
+- No dashboard UI (v0.3 slice in progress — dataviz rules apply).
 - No Codex/Hermes parsers yet (roadmap: docs/mimari.md). RunRecord.meta stays in JSONL, not warehoused.
-- No eval runner (separate milestone later).
-- No writes to any external system; no network calls at all.
+- Eval v0 cuts on purpose: no LLM-as-judge, no trajectory replay, no multi-turn sessions,
+  no parallel trials, no CI wiring, no `json_schema` assertion type
+  (docs/eval-tasarim-taslagi.md §1 lists them all).
+- No writes to any external system; no network calls at all — except through the
+  sanctioned `kokpit eval` subprocess above.
 
 ## Morning acceptance check (owner, on Windows)
 

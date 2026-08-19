@@ -1,0 +1,8 @@
+{
+  "exit_code": 0,
+  "assertions": [
+    {"type": "contains", "value": "2026"},
+    {"type": "contains", "value": "14 Ağustos"},
+    {"type": "not_contains", "value": "TODO"}
+  ]
+}

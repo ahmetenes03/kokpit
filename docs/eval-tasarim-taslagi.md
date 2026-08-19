@@ -1,7 +1,12 @@
 # Eval koşucusu — v0 tasarım taslağı
 
-**Durum: öneri, karar değil.** Kod yazılmadı. `docs/mimari.md` yol haritasındaki 2. maddeyi
-("Eval koşucusu") somutlaştırır; sondaki açık sorular cevaplanmadan uygulamaya geçilmemeli.
+**Durum: v0 uygulandı (2026-08-19).** Sahip kararları: §7'de soru 8 → (1) aynı depoda
+`kokpit eval` + SPEC istisnası; soru 2 → depoda redaksiyonla (+ `KOKPIT_EVALS_DIR`
+kaçış yolu); soru 4 → k=3 varsayılan, model vaka başına sabit. Uygulama farkları:
+YAML yerine **JSON** (stdlib kuralı; `tomllib` 3.11+, depo 3.10 destekler),
+`json_schema` assertion tipi v0'da yok, koşu çıktıları `evals/_runs/` yerine
+`$KOKPIT_HOME/evals/runs/` (soru 7 → AGENTS kural 6 korunur). Soru 3 (ilk gerçek
+vakalar), 5 (judge eşiği), 6 (CI) ve 9'un rapor-eleme yarısı hâlâ açık.
 
 Çerçeve iki kaynaktan: Anthropic'in ["Demystifying evals for AI agents"](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)
 sözlüğü — *task → trials → transcript + outcome → graders → harness* — ve Hamel Husain'in

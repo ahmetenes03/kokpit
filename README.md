@@ -17,18 +17,19 @@ Bağımlılık listesi: Python stdlib + DuckDB.
 ```
 $ pip install -e ".[dev]"
 $ kokpit --help
-usage: kokpit [-h] {log,runs,summary,ingest,report,export,vacuum} ...
+usage: kokpit [-h] {log,runs,summary,ingest,report,export,eval,vacuum} ...
 
 Personal agentic engineering cockpit
 
 positional arguments:
-  {log,runs,summary,ingest,report,export,vacuum}
+  {log,runs,summary,ingest,report,export,eval,vacuum}
     log                 append one run record
     runs                list runs, newest first
     summary             aggregate stats over runs
     ingest              load runlog + Claude Code sessions into the warehouse
     report              aggregates over the warehouse
     export              write every report into one JSON document
+    eval                run the golden set through `claude -p` and grade it
     vacuum              prune rows whose session files are gone from disk
 ```
 
@@ -210,6 +211,44 @@ kurulmamış bir ağaçtan çalışıyorsa `unknown`), `days` ve `reports` → `
   biçim verir.
 - Dışa aktarma **salt-okunur** bir işlemdir: `ingest`'in aksine runlog'a kendi kaydını
   yazmaz — dakikada bir yenilenen bir pano runlog'u şişirmesin diye.
+
+## Eval koşucusu (regresyon radarı)
+
+Tek soru: *promptu / modeli / araç iznini değiştirdiğimde daha önce çözülmüş ne bozuldu?*
+Golden set depoda `evals/tasks/` altında yaşar (vaka nasıl eklenir: `evals/README.md`;
+tasarım ve kasıtlı kesintiler: `docs/eval-tasarim-taslagi.md`). Bu, kokpit'in "asla model
+çağırmaz" kuralının **tek bilinçli istisnasıdır**: `kokpit eval run` her deneme için bir
+`claude -p --output-format json` alt süreci başlatır (belgeli CLI yüzeyi — SPEC'te
+"sanctioned exception" bölümü). Testler asla gerçek binary çalıştırmaz.
+
+```
+$ kokpit eval run --dry-run        # ne koşardı: vaka/deneme sayısı, hiçbir şey başlamaz
+$ kokpit eval run                  # sıralı, yavaş, anlaşılır: vaka başına k deneme
+$ kokpit eval run --task 001-... --trials 1   # yineleme sırasında ucuz tek atış
+$ kokpit report evals              # koşu başına satır: pass_rate, pass^k, maliyet
+```
+
+Bilinmesi gerekenler:
+
+- **Üç sonuç asla karışmaz:** `pass` (bütün assertion'lar geçti), `fail` (notlayıcı
+  geçmedi), `error` (altyapı arızası: timeout, JSON gelmedi, `is_error`). Yoksa bir
+  kesinti "model kötüleşti" diye okunurdu.
+- **İki oran:** `pass_rate` = geçen deneme / toplam deneme (keşif); `pass^k` = k
+  denemenin hepsi geçen görev / görev (güvenilirlik). `k` rapor satırında görünür; k=3'te
+  3/3 bile gerçek oranı %95 güvenle ancak ≈0.37'den yukarı bağlar — küçük k, geniş hata
+  payı.
+- **Maliyet yalnız kayıtlıdır** (`total_cost_usd`); kaydı olmayan deneme `+?` ile
+  bildirilir, hiçbir şey tahmin edilmez. Eval koşuları cache-fakiridir: token başına
+  maliyet günlük kullanımdan yüksek çıkar, arıza değil işin doğası.
+- Her deneme runlog'a `agent="kokpit-eval"` ile yazılır ve tıpkı `agent="kokpit"` gibi
+  senin oranlarına **karışmaz** (`self_runs` sayar, `--include-self` gösterir).
+  Deneme çıktıları `$KOKPIT_HOME/evals/runs/<ts>/` altına gider, asla depoya.
+- Görev dosyaları JSON'dur (tasarım taslağındaki YAML yerine — stdlib kuralı):
+  `task.md` + `meta.json` (model **sabitlenir**, `allowed_tools` varsayılanı boş) +
+  `expected/assertions.json` (`exit_code`, `contains`, `not_contains`, `regex`).
+- `KOKPIT_CLAUDE_BIN` binary'yi geçersiz kılar (düz yol ya da JSON argv listesi) —
+  testlerin sahte `claude`'u da böyle koşuluyor; `KOKPIT_EVALS_DIR` golden set kökünü
+  taşır (vault'ta özel vaka tutmak için).
 
 ### Bakım: vacuum ve şema göçü
 

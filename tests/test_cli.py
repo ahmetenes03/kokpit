@@ -530,6 +530,110 @@ def test_demo_warning_can_be_acknowledged_and_is_absent_for_real_trees(
     assert "demo verisi" not in capsys.readouterr().err
 
 
+# --- eval ---------------------------------------------------------------------
+
+FAKE_CLAUDE = json.dumps([sys.executable, str(Path(__file__).parent / "fake_claude.py")])
+
+
+def _golden_set(tmp_path: Path) -> Path:
+    """Bir gecen + bir kalan + bir gecersiz vaka: CLI'nin uc yuzu birden."""
+    kok = tmp_path / "evals" / "tasks"
+    for vaka_id, istem, beklenen in (
+            ("001-gecer", "FAKE:ECHO tamam", "tamam"),
+            ("002-kalir", "FAKE:ECHO yanlis", "dogru")):
+        d = kok / vaka_id
+        (d / "expected").mkdir(parents=True)
+        (d / "task.md").write_text(istem, encoding="utf-8")
+        (d / "meta.json").write_text(json.dumps(
+            {"model": "claude-sonnet-4-5", "limits": {"timeout_s": 30}}), encoding="utf-8")
+        (d / "expected" / "assertions.json").write_text(json.dumps(
+            {"assertions": [{"type": "contains", "value": beklenen}]}), encoding="utf-8")
+    (kok / "003-istemsiz").mkdir()  # gecersiz: task.md yok
+    return kok
+
+
+def test_eval_list_names_tasks_and_flags_invalid_ones(tmp_path: Path, monkeypatch, capsys):
+    _env(tmp_path, monkeypatch)
+    kok = _golden_set(tmp_path)
+    assert cli.main(["eval", "list", "--tasks-dir", str(kok)]) == 0
+    yakalanan = capsys.readouterr()
+    assert "001-gecer" in yakalanan.out and "002-kalir" in yakalanan.out
+    assert "geçersiz vaka: 003-istemsiz" in yakalanan.err
+
+    assert cli.main(["eval", "list", "--tasks-dir", str(kok), "--json"]) == 0
+    veri = json.loads(capsys.readouterr().out)
+    assert [g["task"] for g in veri["tasks"]] == ["001-gecer", "002-kalir"]
+    assert veri["tasks"][0]["assertions"] == 1 and veri["tasks"][0]["hash"]
+
+
+def test_eval_dry_run_spawns_nothing(tmp_path: Path, monkeypatch, capsys):
+    home = _env(tmp_path, monkeypatch)
+    kok = _golden_set(tmp_path)
+    monkeypatch.setenv("KOKPIT_CLAUDE_BIN", "[\"boyle-bir-sey-yok\"]")  # cagrilsa patlar
+    assert cli.main(["eval", "run", "--tasks-dir", str(kok), "--dry-run"]) == 0
+    cikti = capsys.readouterr().out
+    assert "2 tasks, 6 trials would run" in cikti  # vaka basina varsayilan k=3
+    assert not (home / "evals").exists()  # kosu dizini bile acilmadi
+
+
+def test_eval_run_end_to_end_with_the_fake(tmp_path: Path, monkeypatch, capsys):
+    home = _env(tmp_path, monkeypatch)
+    kok = _golden_set(tmp_path)
+    monkeypatch.setenv("KOKPIT_CLAUDE_BIN", FAKE_CLAUDE)
+    assert cli.main(["eval", "run", "--tasks-dir", str(kok), "--trials", "2"]) == 0
+    yakalanan = capsys.readouterr()
+    assert "pass_rate 0.5" in yakalanan.out and "pass^k 0.5" in yakalanan.out
+    assert "cost $0.0492" in yakalanan.out  # 4 deneme x kayitli 0.0123
+    assert "001-gecer#1: pass" in yakalanan.err
+    assert "002-kalir#2: fail — contains 'dogru'" in yakalanan.err
+
+    kayitlar = _runlog_lines(home)  # her deneme runlog'da, kendi ajan adiyla
+    assert len(kayitlar) == 4
+    assert {k["agent"] for k in kayitlar} == {rl.EVAL_AGENT}
+    assert {k["task"] for k in kayitlar} == {"eval:001-gecer#1", "eval:001-gecer#2",
+                                             "eval:002-kalir#1", "eval:002-kalir#2"}
+    assert {k["status"] for k in kayitlar} == {"ok", "fail"}
+    assert all(k["cost_usd"] == 0.0123 and k["meta"]["eval_run_id"] for k in kayitlar)
+
+    assert cli.main(["report", "evals", "--json"]) == 0  # ayni komutla ambara da girdi
+    (rapor,) = json.loads(capsys.readouterr().out)["rows"]
+    assert rapor["trials"] == 4 and rapor["passed"] == 2 and rapor["k"] == 2
+
+    assert cli.main(["summary"]) == 0  # denemeler sahibin oranlarini belirlemez
+    ozet = dict(s.split(maxsplit=1) for s in capsys.readouterr().out.splitlines())
+    assert ozet["runs"] == "0" and ozet["self_runs"] == "4"
+
+
+def test_eval_run_without_a_binary_is_a_clear_error(tmp_path: Path, monkeypatch, capsys):
+    _env(tmp_path, monkeypatch)
+    kok = _golden_set(tmp_path)
+    monkeypatch.delenv("KOKPIT_CLAUDE_BIN", raising=False)
+    monkeypatch.setattr(cli.ev.shutil, "which", lambda _ad: None)
+    assert cli.main(["eval", "run", "--tasks-dir", str(kok)]) == 2
+    assert "KOKPIT_CLAUDE_BIN" in capsys.readouterr().err
+
+
+def test_eval_run_rejects_unknown_task_ids_and_bad_trials(tmp_path: Path,
+                                                          monkeypatch, capsys):
+    _env(tmp_path, monkeypatch)
+    kok = _golden_set(tmp_path)
+    assert cli.main(["eval", "run", "--tasks-dir", str(kok), "--task", "yok-boyle"]) == 2
+    assert "yok-boyle" in capsys.readouterr().err
+    assert cli.main(["eval", "run", "--tasks-dir", str(kok), "--trials", "0"]) == 2
+    assert "--trials" in capsys.readouterr().err
+
+
+def test_eval_run_no_self_log_skips_the_runlog(tmp_path: Path, monkeypatch, capsys):
+    home = _env(tmp_path, monkeypatch)
+    kok = _golden_set(tmp_path)
+    monkeypatch.setenv("KOKPIT_CLAUDE_BIN", FAKE_CLAUDE)
+    assert cli.main(["eval", "run", "--tasks-dir", str(kok), "--trials", "1",
+                     "--task", "001-gecer", "--no-self-log", "--json"]) == 0
+    veri = json.loads(capsys.readouterr().out)
+    assert veri["self_logged"] is False and veri["passed"] == 1
+    assert not (home / "runlog.jsonl").exists()
+
+
 # --- vacuum ve sema gocu ------------------------------------------------------
 
 def _kopya_agac(tmp_path: Path) -> Path:

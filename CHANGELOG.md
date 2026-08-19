@@ -6,6 +6,19 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
 ## [Yayınlanmamış]
 
 ### Eklendi
+- **Eval koşucusu v0** (`kokpit eval run|list`, `kokpit report evals`): depodaki golden
+  set (`evals/tasks/`, vaka = `task.md` + `meta.json` + `expected/assertions.json` —
+  YAML yerine JSON, stdlib kuralı) `claude -p --output-format json` alt süreçleriyle
+  koşulur ve deterministik notlayıcılarla puanlanır (`exit_code`, `contains`,
+  `not_contains`, `regex`; CRLF/LF normalize edilir). SPEC'e yazılmış **tek bilinçli
+  istisna**: modeli çağıran tek yüzey budur, testler asla gerçek binary koşmaz
+  (`KOKPIT_CLAUDE_BIN` + `tests/fake_claude.py`). `pass`/`fail`/`error` ayrı tutulur;
+  deneme başına satır `fact_eval_results`'a (`EVAL_RESULT_FIELDS` sözleşmesinden
+  türetilen DDL) ve runlog'a (`agent="kokpit-eval"`, sahibin oranlarına karışmaz —
+  `SELF_AGENTS`) yazılır. Çıktılar `$KOKPIT_HOME/evals/runs/<ts>/` altına gider;
+  rapor `pass_rate` + `pass^k` (k görünür) + yalnız kayıtlı maliyet taşır.
+  `--dry-run`, `--task`, `--trials`, `--model`, `--tasks-dir`/`KOKPIT_EVALS_DIR`,
+  `--no-self-log`. İki örnek şablon vaka ve `evals/README.md` depoda.
 - **Şema göçü** — ambar, sözleşme büyüdü diye silinmek zorunda değil: `connect` eksik
   sütunları `ALTER TABLE` ile yerinde ekler; `raw_claude_events` sütun kazandıysa
   watermark'lar sıfırlanır ve sonraki yutum tüm dosyaları yeniden okuyup yeni sütunları

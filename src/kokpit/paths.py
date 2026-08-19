@@ -39,6 +39,25 @@ def export_path() -> Path:
     return kokpit_home() / "export.json"
 
 
+def evals_tasks_dir() -> Path:
+    """Golden set root the eval runner reads. ``KOKPIT_EVALS_DIR`` or ``./evals/tasks``.
+
+    Relative to the *current directory* by design: the golden set is versioned in the
+    repo, so ``kokpit eval`` is normally run from a checkout. Point ``KOKPIT_EVALS_DIR``
+    somewhere else (a vault directory, another repo) to keep private cases out of git.
+    """
+    return Path(os.environ.get("KOKPIT_EVALS_DIR") or Path("evals") / "tasks")
+
+
+def eval_runs_dir() -> Path:
+    """Where eval trial artifacts land: under KOKPIT_HOME like every other kokpit write.
+
+    Transcripts can carry real data, so they belong next to the runlog and the
+    warehouse, not inside the repo where a ``git add -A`` would publish them.
+    """
+    return kokpit_home() / "evals" / "runs"
+
+
 def claude_projects_dir() -> Path:
     """Where Claude Code stores session JSONL files. Read-only source.
 

@@ -54,6 +54,12 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - `kokpit vacuum [--dry-run]`: kök-dışı hayalet satırların süpürgesi; doğrulanamayan yol diskte sayılır. Self-log yok (bakım ≠ koşu).
 - 222 test yeşil (-W error dahil). Tuzak notu: eval görev dosyaları YAML değil JSON olacak — requires-python 3.10 (tomllib yok) + kural 1 (stdlib).
 
+## 2026-08-19 gündüz — Dilim 10 — eval koşucusu v0 (SPEC istisnasıyla)
+- evals.py: EVAL_RESULT_FIELDS sözleşmesi, katı vaka doğrulaması (yanlış cetvel para yakar → doğrulanamayan vaka koşulmaz), pass/fail/error ayrımı, deneme başına izole cwd + stdin istem + UTF-8 decode.
+- Tek istisna SPEC'e yazıldı; testler sahte claude ile (KOKPIT_CLAUDE_BIN=JSON argv listesi — .bat/quoting cehennemi yerine). SELF_AGENTS={kokpit, kokpit-eval}; drift'li agent alanı (liste) is_self_run'ı çökertti → isinstance koruması + test.
+- fact_eval_results şeması sözleşmeden; koşu başına DELETE+INSERT; report evals: pass_rate + pass^k (k görünür) + yalnız kayıtlı maliyet. 2 örnek şablon vaka + evals/README.
+- 256 test yeşil (-W error). Tuzak: kokpit_version() paket köküne taşındı (reports._version'dı) — test_export iki yerden güncellemek gerekti.
+
 ## 08:0x UTC+3 — Dilim 8 — export + eval tasarımı (kullanıcı döndü, döngü kapanıyor)
 - `kokpit export`: atomik yazım (tmp+os.replace), tek pencere, 14 test; toplam 211 yeşil.
 - docs/eval-tasarim-taslagi.md: v0 tasarım önerisi + sahiple tartışılacak 9 açık soru (en kritiği: ağa çıkma istisnası).

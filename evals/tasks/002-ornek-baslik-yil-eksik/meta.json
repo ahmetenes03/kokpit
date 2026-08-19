@@ -1,0 +1,11 @@
+{
+  "id": "002-ornek-baslik-yil-eksik",
+  "title": "Rapor başlığında yıl eksik kalıyor",
+  "source": "ÖRNEK ŞABLON — gerçek vakanı bunun yerine koy. Tasarım dokümanındaki 001 vakasının biçimi: gece brifingi '14 Ağustos' yazdı, yıl yoktu.",
+  "source_ref": {"runlog_run_id": null, "session_id": null},
+  "created": "2026-08-19",
+  "tags": ["ornek", "rapor", "bicim", "tarih"],
+  "model": "claude-sonnet-4-5",
+  "allowed_tools": [],
+  "limits": {"timeout_s": 120, "trials_default": 3}
+}

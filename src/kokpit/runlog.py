@@ -11,8 +11,16 @@ from typing import Any, Iterator
 
 VALID_STATUS = {"ok", "fail", "partial"}
 
-# The agent name kokpit writes on its own records (see ``cli._self_log``).
+# The agent name kokpit writes on its own ingest records (see ``cli._self_log``).
 SELF_AGENT = "kokpit"
+
+# The agent name eval trial records carry (see ``cli._cmd_eval_run``).
+EVAL_AGENT = "kokpit-eval"
+
+# Every agent name whose records are kokpit's own doing, not the owner's: one eval sweep
+# writes dozens of rows, which would decide the owner's success rate exactly the way a
+# scheduled ingest used to. Membership here is what ``is_self_run`` checks.
+SELF_AGENTS = frozenset({SELF_AGENT, EVAL_AGENT})
 
 
 @dataclass
@@ -101,14 +109,17 @@ def _quoted(expr: str) -> str:
 
 
 def is_self_run(row: dict) -> bool:
-    """Is this one of kokpit's own records (``agent == 'kokpit'``)?
+    """Is this one of kokpit's own records (agent in ``SELF_AGENTS``)?
 
-    Kokpit logs every ingest into the same runlog it reports on, so without this
-    distinction its own rows drown the owner's: a nightly scheduled ingest that always
-    succeeds pulls the success rate of two real runs from 0.5 to 0.96. The rows are never
-    dropped — they are counted separately as ``self_runs``.
+    Kokpit logs every ingest — and every eval trial — into the same runlog it reports
+    on, so without this distinction its own rows drown the owner's: a nightly scheduled
+    ingest that always succeeds pulls the success rate of two real runs from 0.5 to
+    0.96, and one eval sweep writes 60 rows in a minute. The rows are never dropped —
+    they are counted separately as ``self_runs``. A drifted ``agent`` field (a list, a
+    number) is not kokpit's — and must not crash the check by being unhashable.
     """
-    return row.get("agent") == SELF_AGENT
+    agent = row.get("agent")
+    return isinstance(agent, str) and agent in SELF_AGENTS
 
 
 def summarize(rows: list[dict], include_self: bool = False) -> dict[str, Any]:

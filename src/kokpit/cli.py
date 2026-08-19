@@ -12,10 +12,19 @@ from typing import Any, TextIO
 
 import duckdb
 
+from . import evals as ev
 from . import reports as rp
 from . import runlog as rl
 from . import warehouse as wh
-from .paths import claude_projects_dir, db_path, demo_marker, export_path, runlog_path
+from .paths import (
+    claude_projects_dir,
+    db_path,
+    demo_marker,
+    eval_runs_dir,
+    evals_tasks_dir,
+    export_path,
+    runlog_path,
+)
 from .pricing import PRICES_AS_OF
 
 
@@ -227,6 +236,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
     if any(r.get("estimated_cost") or r.get("unknown_pricing") for r in rows):
         print(f"\n~ = includes estimated cost (pricing.py, {PRICES_AS_OF}); "
               "+? = model missing from the pricing table")
+    if any(r.get("unpriced_trials") for r in rows):
+        print("\n+? = trial carried no recorded total_cost_usd (eval cost is recorded-only)")
     return 0
 
 
@@ -243,13 +254,19 @@ _TEXT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "projects": (("project", "project"), ("sessions", "sessions"), ("events", "events"))
                 + _TOKEN_COLUMNS + (("total_cost_display", "cost"),),
 }
+_TEXT_COLUMNS["evals"] = (
+    ("run", "run"), ("tasks", "tasks"), ("trials", "trials"), ("k", "k"),
+    ("passed", "pass"), ("failed", "fail"), ("errors", "error"),
+    ("pass_rate", "pass_rate"), ("pass_k", "pass_k"), ("total_cost_display", "cost"),
+)
 _REPORTS = {
     "daily": rp.daily,
     "models": rp.models,
     "projects": rp.projects,
     "runs": rp.runs_overview,
+    "evals": rp.evals_overview,
 }
-_REPORT_DEFAULT_DAYS = {"daily": 14, "models": 30, "projects": 30, "runs": 30}
+_REPORT_DEFAULT_DAYS = {"daily": 14, "models": 30, "projects": 30, "runs": 30, "evals": 30}
 # Only the runlog report knows about kokpit's own records; the others read Claude events.
 _SELF_AWARE_REPORTS = frozenset({"runs"})
 
@@ -350,6 +367,138 @@ def _dump_json(document: dict[str, Any], stream: TextIO, pretty: bool) -> None:
     else:
         json.dump(document, stream, ensure_ascii=True, separators=(",", ":"))
     stream.write("\n")  # text files end with a newline; JSON parsers ignore trailing space
+
+
+def _discover_eval_tasks(args: argparse.Namespace) -> tuple[list, Path]:
+    """Golden set discovery shared by ``eval run`` and ``eval list``.
+
+    Invalid cases are named on stderr and *never run*: a mistyped assertion would grade
+    real money against the wrong ruler. Filtering by ``--task`` checks its IDs exist,
+    because silently running an empty selection would print a green nothing.
+    """
+    tasks_dir = Path(args.tasks_dir) if args.tasks_dir else evals_tasks_dir()
+    tasks, invalid = ev.discover_tasks(tasks_dir)
+    for bad in invalid:
+        print(f"geçersiz vaka: {_sanitize(bad['task_id'])} — {_sanitize(bad['reason'])}",
+              file=sys.stderr)
+    if getattr(args, "task", None):
+        wanted = set(args.task)
+        known = {t.task_id for t in tasks}
+        missing = sorted(wanted - known)
+        if missing:
+            raise ValueError(f"eval task not found: {', '.join(missing)}")
+        tasks = [t for t in tasks if t.task_id in wanted]
+    return tasks, tasks_dir
+
+
+def _cmd_eval_list(args: argparse.Namespace) -> int:
+    tasks, tasks_dir = _discover_eval_tasks(args)
+    rows = [{"task": t.task_id, "model": t.model, "trials": t.trials_default,
+             "timeout_s": t.timeout_s, "assertions": t.assertion_count(),
+             "hash": t.task_hash} for t in tasks]
+    if args.json:
+        print(json.dumps({"tasks_dir": str(tasks_dir), "tasks": rows},
+                         ensure_ascii=True, indent=2))
+        return 0
+    if not rows:
+        print(f"(no tasks under {tasks_dir})")
+        return 0
+    _print_table(rows, None)
+    return 0
+
+
+def _cmd_eval_run(args: argparse.Namespace) -> int:
+    """One sweep of the golden set. The single place kokpit spawns another process.
+
+    Exit code 0 means the *sweep* completed — failed trials are its findings, not its
+    failure; they land in the summary, the warehouse and the runlog. Sequential and
+    slow on purpose (v0): no parallelism, prompt over stdin, per-trial scratch cwd.
+    """
+    if args.trials is not None and args.trials < 1:
+        raise ValueError(f"--trials must be >= 1, got {args.trials}")
+    tasks, tasks_dir = _discover_eval_tasks(args)
+    if not tasks:
+        print(f"kokpit: no runnable eval tasks under {tasks_dir}", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        rows = [{"task": t.task_id, "model": args.model or t.model,
+                 "trials": args.trials or t.trials_default, "timeout_s": t.timeout_s}
+                for t in tasks]
+        total = sum(r["trials"] for r in rows)
+        if args.json:
+            print(json.dumps({"dry_run": True, "tasks": rows, "total_trials": total},
+                             ensure_ascii=True, indent=2))
+            return 0
+        _print_table(rows, None)
+        print(f"\n{len(rows)} tasks, {total} trials would run (nothing spawned)")
+        return 0
+    bin_cmd = ev.resolve_claude_bin()
+    if bin_cmd is None:
+        print("kokpit: `claude` not found on PATH (set KOKPIT_CLAUDE_BIN to override)",
+              file=sys.stderr)
+        return 2
+    summary = ev.run_eval(tasks, eval_runs_dir(), bin_cmd,
+                          trials=args.trials, model=args.model, on_trial=_trial_line)
+    con = _connect()
+    try:
+        wh.load_eval_results(con, summary["eval_run_id"], summary["rows"])
+    finally:
+        con.close()
+    self_logged = False
+    if not (args.no_self_log or _env_off("KOKPIT_SELF_LOG")):
+        self_logged = _log_trials(summary["rows"], summary["eval_run_id"])
+    if args.json:
+        print(json.dumps({**summary, "self_logged": self_logged},
+                         ensure_ascii=True, indent=2))
+        return 0
+    print(f"run       {summary['eval_run_id']}")
+    print(f"dir       {summary['run_dir']}")
+    print(f"tasks     {summary['tasks']}, trials {summary['trials']}: "
+          f"{summary['passed']} pass, {summary['failed']} fail, {summary['errors']} error")
+    print(f"          pass_rate {summary['pass_rate']}  pass^k {summary['pass_k']}")
+    cost = sum(row["cost_usd"] for row in summary["rows"] if row["cost_usd"] is not None)
+    unpriced = sum(1 for row in summary["rows"] if row["cost_usd"] is None)
+    print(f"          cost ${cost:.4f}" + ("+?" if unpriced else "")
+          + " (recorded only; `kokpit report evals` for the trend)")
+    return 0
+
+
+def _trial_line(row: dict[str, Any]) -> None:
+    """Per-trial progress on stderr; failures name their first broken assertion."""
+    note = f" — {row['first_failure']}" if row["status"] != "pass" else ""
+    print(f"{_sanitize(row['task_id'])}#{row['trial']}: {row['status']}{_sanitize(note)}",
+          file=sys.stderr)
+
+
+def _log_trials(rows: list[dict[str, Any]], eval_run_id: str) -> bool:
+    """Every trial becomes one runlog record (``agent="kokpit-eval"``): the cockpit
+    measures its own evals, and ``SELF_AGENTS`` keeps them out of the owner's rates.
+
+    pass→ok, fail→fail, error→partial — ``partial`` because the trial did run and spend,
+    it just produced nothing gradeable. A runlog that cannot be written is a warning:
+    losing the note must not turn a finished sweep into a red one.
+    """
+    status_map = {"pass": "ok", "fail": "fail", "error": "partial"}
+    try:
+        for row in rows:
+            rl.append_run(runlog_path(), rl.RunRecord(
+                task=f"eval:{row['task_id']}#{row['trial']}",
+                agent=rl.EVAL_AGENT,
+                model=row["model"],
+                status=status_map[row["status"]],
+                duration_ms=row["duration_ms"],
+                tokens_in=row["tokens_in"],
+                tokens_out=row["tokens_out"],
+                cache_read=row["cache_read"],
+                cache_write=row["cache_write"],
+                cost_usd=row["cost_usd"],
+                error=row["first_failure"],
+                meta={"eval_run_id": eval_run_id, "task_hash": row["task_hash"]},
+            ))
+    except OSError as e:
+        print(f"eval koşu kayıtları yazılamadı: {e}", file=sys.stderr)
+        return False
+    return True
 
 
 def _cmd_vacuum(args: argparse.Namespace) -> int:
@@ -477,6 +626,31 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--pretty", action="store_true",
                     help="indent the JSON for reading (default: compact, single line)")
     ex.set_defaults(func=_cmd_export)
+
+    ev_ = sub.add_parser("eval", help="run the golden set through `claude -p` and grade it")
+    evsub = ev_.add_subparsers(dest="eval_command", required=True)
+    evr = evsub.add_parser("run", help="run tasks; every trial is graded and warehoused")
+    evr.add_argument("--task", action="append", metavar="ID",
+                     help="run only this task (repeatable)")
+    evr.add_argument("--trials", type=int, default=None,
+                     help="trials per task (default: per-task meta, else "
+                          f"{ev.DEFAULT_TRIALS}; keep it fixed — runs with different "
+                          "k are not comparable)")
+    evr.add_argument("--model", default=None,
+                     help="override every task's pinned model for this run")
+    evr.add_argument("--tasks-dir", default=None,
+                     help="golden set root (default: KOKPIT_EVALS_DIR or ./evals/tasks)")
+    evr.add_argument("--dry-run", action="store_true",
+                     help="list what would run; spawn nothing")
+    evr.add_argument("--no-self-log", action="store_true",
+                     help="do not append trial records to kokpit's runlog")
+    evr.add_argument("--json", action="store_true")
+    evr.set_defaults(func=_cmd_eval_run)
+    evl = evsub.add_parser("list", help="list discovered golden-set tasks")
+    evl.add_argument("--tasks-dir", default=None,
+                     help="golden set root (default: KOKPIT_EVALS_DIR or ./evals/tasks)")
+    evl.add_argument("--json", action="store_true")
+    evl.set_defaults(func=_cmd_eval_list)
 
     va = sub.add_parser("vacuum", help="prune rows whose session files are gone from disk")
     va.add_argument("--dry-run", action="store_true", help="report only, delete nothing")

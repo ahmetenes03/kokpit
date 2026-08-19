@@ -26,13 +26,13 @@ window — the feed a dashboard reads instead of shelling out four times.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from importlib import metadata
 from typing import Any
 
 import duckdb
 
+from . import kokpit_version
 from .pricing import estimate_cost
-from .runlog import SELF_AGENT
+from .runlog import SELF_AGENTS
 
 UNKNOWN_DATE = "unknown-date"
 UNKNOWN_MODEL = "unknown-model"
@@ -52,11 +52,13 @@ _PROJECT_BUCKET = f"COALESCE(NULLIF(project, ''), '{UNKNOWN_PROJECT}')"
 # ts IS NULL survives every window: an unreadable stamp is a fact, not a filter.
 _WINDOW = "(ts IS NULL OR ts >= date_trunc('day', now()) - to_days(CAST(? AS INTEGER) - 1))"
 
-# Kokpit's own ingest records sit in the same runlog as the owner's automations; folding
-# them into the headline rates flatters them (see ``runlog.is_self_run``). Module constant
-# built from a module constant — never caller input, so inlining it is safe. COALESCE
-# because a runlog row with no agent at all must stay on the owner's side of the fence.
-_SELF_RUN = f"COALESCE(agent = '{SELF_AGENT}', false)"
+# Kokpit's own records (ingest self-logs *and* eval trials) sit in the same runlog as the
+# owner's automations; folding them into the headline rates flatters them (see
+# ``runlog.is_self_run``). Module constant built from a module constant — never caller
+# input, so inlining it is safe. COALESCE because a runlog row with no agent at all must
+# stay on the owner's side of the fence.
+_SELF_RUN = ("COALESCE(agent IN ("
+             + ", ".join(f"'{name}'" for name in sorted(SELF_AGENTS)) + "), false)")
 
 # Read events through here, never from the raw table: a duplicated file (backup copy under
 # the scan root) must not double a bill. Lowest source_file wins so the pick is stable.
@@ -142,6 +144,59 @@ def runs_overview(
     }]
 
 
+def evals_overview(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[dict]:
+    """One row per eval run over ``fact_eval_results``, oldest first: the trend surface.
+
+    Two honest ratios, never folded together: ``pass_rate`` = passed trials / all trials
+    (exploration), ``pass_k`` = tasks whose every trial passed / tasks (reliability). ``k``
+    travels in the row because two runs with different k are not comparable. ``error``
+    counts harness breakage (timeout, no JSON) separately from graded failure — an outage
+    must not read as a model regression. Cost is **recorded only** (``total_cost_usd``
+    from the CLI output); a trial without one is counted in ``unpriced_trials`` and the
+    display gets ``+?`` — nothing here is estimated, and on a subscription the number is
+    a comparison unit between runs, not money out the door.
+    """
+    rows = con.execute(
+        "WITH per_task AS ("
+        "  SELECT eval_run_id, task_id, count(*) AS trials, "
+        "         count(*) FILTER (WHERE status = 'pass') AS passed "
+        f" FROM fact_eval_results WHERE {_WINDOW} GROUP BY 1, 2) "
+        "SELECT eval_run_id, count(*), sum(trials), max(trials), "
+        "       count(*) FILTER (WHERE passed = trials) "
+        "FROM per_task GROUP BY 1 ORDER BY 1",
+        [_window_days(since_days)],
+    ).fetchall()
+    totals = {run_id: row for run_id, *row in con.execute(
+        "SELECT eval_run_id, "
+        "count(*) FILTER (WHERE status = 'pass'), "
+        "count(*) FILTER (WHERE status = 'fail'), "
+        "count(*) FILTER (WHERE status = 'error'), "
+        "COALESCE(sum(cost_usd), 0.0), "
+        "count(*) FILTER (WHERE cost_usd IS NULL) "
+        f"FROM fact_eval_results WHERE {_WINDOW} GROUP BY 1",
+        [_window_days(since_days)],
+    ).fetchall()}
+    report = []
+    for run_id, tasks, trials, k, tasks_all_pass in rows:
+        passed, failed, errors, cost, unpriced = totals[run_id]
+        cost = round(float(cost), COST_DECIMALS)
+        report.append({
+            "run": run_id,
+            "tasks": int(tasks),
+            "trials": int(trials),
+            "k": int(k),
+            "passed": int(passed),
+            "failed": int(failed),
+            "errors": int(errors),
+            "pass_rate": round(passed / trials, 3) if trials else None,
+            "pass_k": round(tasks_all_pass / tasks, 3) if tasks else None,
+            "recorded_cost": cost,
+            "unpriced_trials": int(unpriced),
+            "total_cost_display": f"${cost:.4f}" + ("+?" if unpriced else ""),
+        })
+    return report
+
+
 def export_document(
     con: duckdb.DuckDBPyConnection, days: int = EXPORT_DEFAULT_DAYS
 ) -> dict[str, Any]:
@@ -161,7 +216,7 @@ def export_document(
     window = _window_days(days)  # once, before any query: a bad window fails as one error
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "kokpit_version": _version(),
+        "kokpit_version": kokpit_version(),
         "days": window,
         "reports": {
             "daily": daily(con, window),
@@ -170,14 +225,6 @@ def export_document(
             "runs": runs_overview(con, window),
         },
     }
-
-
-def _version() -> str:
-    """Installed package version, or ``'unknown'`` — never a guess, never an import of self."""
-    try:
-        return metadata.version("kokpit")
-    except metadata.PackageNotFoundError:  # running from a checkout that was never installed
-        return "unknown"
 
 
 def _by_bucket(

@@ -1,0 +1,11 @@
+{
+  "id": "001-ornek-json-cikti-kod-blogunda",
+  "title": "JSON istenince kod bloğuna sarıyor",
+  "source": "ÖRNEK ŞABLON — gerçek vakanı bunun yerine koy. Tipik hata: otomasyon ham JSON bekler, model ```json bloğu döndürür, ayrıştırma kırılır.",
+  "source_ref": {"runlog_run_id": null, "session_id": null},
+  "created": "2026-08-19",
+  "tags": ["ornek", "bicim", "json"],
+  "model": "claude-sonnet-4-5",
+  "allowed_tools": [],
+  "limits": {"timeout_s": 120, "trials_default": 3}
+}

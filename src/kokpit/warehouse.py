@@ -33,6 +33,7 @@ from .claude_sessions import (
     project_name_from_path,
     scan_projects_dir,
 )
+from .evals import EVAL_RESULT_FIELDS
 from .runlog import read_runs
 
 # raw_claude_events = the parser's stable field contract + provenance columns.
@@ -72,8 +73,33 @@ _RUN_COLUMN_TYPES: dict[str, str] = {
     "error": "VARCHAR",
 }
 
+# fact_eval_results = the eval runner's field contract (see ``evals.EVAL_RESULT_FIELDS``).
+_EVAL_COLUMN_TYPES: dict[str, str] = {
+    "eval_run_id": "VARCHAR",
+    "ts": "TIMESTAMPTZ",
+    "task_id": "VARCHAR",
+    "trial": "BIGINT",
+    "status": "VARCHAR",
+    "model": "VARCHAR",
+    "harness_version": "VARCHAR",
+    "duration_ms": "BIGINT",
+    "tokens_in": "BIGINT",
+    "tokens_out": "BIGINT",
+    "cache_read": "BIGINT",
+    "cache_write": "BIGINT",
+    "cost_usd": "DOUBLE",
+    "num_turns": "BIGINT",
+    "session_id": "VARCHAR",
+    "assertions_total": "BIGINT",
+    "assertions_failed": "BIGINT",
+    "first_failure": "VARCHAR",
+    "transcript_path": "VARCHAR",
+    "task_hash": "VARCHAR",
+}
+
 RAW_EVENT_COLUMNS: tuple[str, ...] = EVENT_FIELDS + ("project", "source_file")
 FACT_RUN_COLUMNS: tuple[str, ...] = tuple(_RUN_COLUMN_TYPES)
+EVAL_RESULT_COLUMNS: tuple[str, ...] = EVAL_RESULT_FIELDS
 
 
 def _columns_sql(columns: tuple[str, ...], types: dict[str, str]) -> str:
@@ -150,6 +176,10 @@ def _ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
         f"CREATE TABLE IF NOT EXISTS fact_runs ({_columns_sql(FACT_RUN_COLUMNS, _RUN_COLUMN_TYPES)})"
     )
     con.execute(
+        "CREATE TABLE IF NOT EXISTS fact_eval_results "
+        f"({_columns_sql(EVAL_RESULT_COLUMNS, _EVAL_COLUMN_TYPES)})"
+    )
+    con.execute(
         "CREATE TABLE IF NOT EXISTS ingest_files ("
         "path VARCHAR PRIMARY KEY, mtime_ns BIGINT, size BIGINT, "
         "entries BIGINT, errors BIGINT, loaded_at TIMESTAMPTZ)"
@@ -160,6 +190,7 @@ def _ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
 _TABLE_CONTRACTS: dict[str, tuple[tuple[str, ...], dict[str, str]]] = {
     "raw_claude_events": (RAW_EVENT_COLUMNS, _EVENT_COLUMN_TYPES),
     "fact_runs": (FACT_RUN_COLUMNS, _RUN_COLUMN_TYPES),
+    "fact_eval_results": (EVAL_RESULT_COLUMNS, _EVAL_COLUMN_TYPES),
 }
 
 # information_schema reports expanded type names; the DDL shorthand must compare equal.
@@ -349,6 +380,32 @@ def ingest_runlog(con: duckdb.DuckDBPyConnection, runlog_file: Path) -> dict[str
         raise           # caller (CLI) turns the error into one friendly line
     con.commit()
     return {"rows_loaded": len(values), "skipped_malformed": skipped}
+
+
+_EVAL_RESULT_INSERT = _insert_sql("fact_eval_results", EVAL_RESULT_COLUMNS, _EVAL_COLUMN_TYPES)
+
+
+def load_eval_results(
+    con: duckdb.DuckDBPyConnection, eval_run_id: str, rows: list[dict[str, Any]]
+) -> int:
+    """Replace one eval run's rows in ``fact_eval_results``. Idempotent per run.
+
+    DELETE by ``eval_run_id`` + INSERT in one transaction, exactly the session-file
+    pattern: loading the same run twice can neither duplicate rows nor leave half a
+    sweep behind. Rows come from ``evals.run_eval`` and already follow the contract.
+    Returns how many rows landed.
+    """
+    values = [tuple(row[name] for name in EVAL_RESULT_COLUMNS) for row in rows]
+    con.begin()
+    try:
+        con.execute("DELETE FROM fact_eval_results WHERE eval_run_id = ?", [eval_run_id])
+        if values:
+            con.executemany(_EVAL_RESULT_INSERT, values)
+    except (duckdb.Error, OverflowError):
+        _rollback(con)
+        raise
+    con.commit()
+    return len(values)
 
 
 def _load_session_file(

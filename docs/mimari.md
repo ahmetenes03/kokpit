@@ -42,7 +42,8 @@ nerede tanımlıysa oradan türetilir, ikinci bir yerde tekrar yazılmaz.
 | `claude_sessions.py` | Savunmacı JSONL ayrıştırıcı ve **`EVENT_FIELDS`** sözleşmesi. |
 | `warehouse.py` | DuckDB şeması, artımlı yükleme, watermark, atomik işlemler. |
 | `pricing.py` | Fiyat tablosu + `estimate_cost`. Elle düzenlenir, ağa çıkmaz. |
-| `reports.py` | `daily` / `models` / `projects` / `runs_overview`. |
+| `reports.py` | `daily` / `models` / `projects` / `runs_overview` / `evals_overview`. |
+| `evals.py` | Eval koşucusu: golden set keşfi/doğrulaması, `EVAL_RESULT_FIELDS` sözleşmesi, deterministik notlayıcılar, deneme başına bir `claude -p` alt süreci (SPEC'teki tek istisna). |
 | `cli.py` | argparse + metin tablosu. İş mantığı yok. |
 
 ## Tasarım kararları
@@ -140,6 +141,17 @@ satırları model fiyatıyla çarpıp kovaya katlar. Model kırılımı yalnızc
 uygulayabilmek için vardır, çağıran onu görmez. Bölüşüm bilinçli: sayma işi veritabanının,
 fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
 
+**Eval: tek istisna, dar tutulur.** `kokpit eval run` modeli çağıran tek yüzeydir ve
+bunu bir alt süreçle, belgeli CLI çıktısı üzerinden yapar (SPEC'teki "sanctioned
+exception"). Sözleşme deseni aynen tekrarlanır: `fact_eval_results` DDL'i
+`EVAL_RESULT_FIELDS`'ten türetilir, koşu başına DELETE+INSERT idempotenttir, `pass` /
+`fail` / `error` ayrımı pazarlıksızdır (altyapı arızası model gerilemesi gibi okunmasın)
+ve deneme kayıtları `SELF_AGENTS` üzerinden sahibin oranlarının dışında tutulur.
+Doğrulama kasıtlı olarak *katıdır* — oturum ayrıştırıcısının aksine: yanlış yazılmış bir
+assertion gerçek para harcanan denemeyi yanlış cetvelle notlar, o yüzden doğrulanamayan
+vaka hiç koşulmaz. Bilinen yan etki: her deneme Claude Code'un kendi oturum JSONL'ini de
+yazar; bu satırlar `report daily|models|projects`'e karışır (v0 sınırı, aşağıda).
+
 ## Test stratejisi
 
 - Kaynak modül başına bir test modülü; toplam 197 test (`python -m pytest -q`).
@@ -167,13 +179,19 @@ fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
   `fact_runs`'a taşınmadı; JSONL'de duruyor.
 - **Sidechain ayrımı raporlanmıyor.** `is_sidechain` saklanır ama hiçbir rapor onunla
   filtrelemez veya kırmaz.
+- **Eval trafiği kullanım raporlarını şişirebilir.** Her deneme Claude Code'un kendi
+  oturum dosyasını da yazar; bir sonraki `ingest` onları yutar ve `report
+  daily|models|projects` eval trafiğini gerçek kullanım gibi sayar. v0'da eleme yok
+  (tasarım taslağı §4 bir yol öneriyor); denemeler ayrı geçici köklerde koştuğu için
+  proje kırılımında kendi kodlanmış klasörlerinde görünürler.
 
 ## Yol haritası (v0.3+)
 
 1. **Pano.** Her raporun `--json` çıktısı zaten makine-okunur; pano bu yüzeyin üstüne
    oturacak, yeni bir veri yolu açılmayacak (dataviz kuralları geçerli).
-2. **Eval koşucusu.** Ajan çıktılarını tekrarlanabilir biçimde puanlayıp sonucu aynı
-   ambara yazan ayrı bir kilometre taşı.
+2. **Eval koşucusu — v0 indi.** Sıradaki adımlar tasarım taslağının kasıtlı kesintileri:
+   ilk gerçek vakaların seçimi (sahiple), LLM-as-judge eşiği, eval trafiğinin kullanım
+   raporlarından elenmesi.
 3. **Codex/Hermes yutumu.** Aynı desen: diskteki belgeli dosya biçimini oku, `EVENT_FIELDS`
    benzeri bir sözleşmeye çevir, aynı ambara yaz. Her yeni kaynak kendi fikstürleriyle gelir.
 

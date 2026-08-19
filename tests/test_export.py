@@ -87,7 +87,7 @@ def test_export_document_matches_direct_report_calls(tmp_path: Path, monkeypatch
     assert list(belge) == ["generated_at", "kokpit_version", "days", "reports"]
     assert list(belge["reports"]) == ["daily", "models", "projects", "runs"]
     assert belge["days"] == GENIS
-    assert belge["kokpit_version"] == rp._version() and belge["kokpit_version"]
+    assert belge["kokpit_version"] == rp.kokpit_version() and belge["kokpit_version"]
     assert belge["reports"] == _dogrudan(home, GENIS)  # tek kaynak: raporlarin kendisi
     assert belge["reports"]["daily"] and len(belge["reports"]["runs"]) == 1  # bos esitlik degil
 
@@ -261,10 +261,12 @@ def test_version_falls_back_to_unknown_without_package_metadata(tmp_path: Path, 
     """Kurulmamis bir agactan calisirken surum uydurulmaz."""
     home = _env(tmp_path, monkeypatch)
 
-    def kurulu_degil(_ad: str) -> str:
-        raise rp.metadata.PackageNotFoundError("kokpit")
+    import kokpit
 
-    monkeypatch.setattr(rp.metadata, "version", kurulu_degil)
+    def kurulu_degil(_ad: str) -> str:
+        raise kokpit.metadata.PackageNotFoundError("kokpit")
+
+    monkeypatch.setattr(kokpit.metadata, "version", kurulu_degil)
     assert cli.main(["export"]) == 0
     assert "kokpit unknown" in capsys.readouterr().out
     assert _belge(home / "export.json")["kokpit_version"] == "unknown"

@@ -37,7 +37,7 @@
   },
   "V03_eval_runner": {
     "desc": "kokpit eval run/list: golden set + claude -p kosucu + fact_eval_results + report evals",
-    "status": "failing"
+    "status": "passing"
   },
   "V03_dashboard": {
     "desc": "kokpit dashboard: export belgesini gomulu tasiyan tek dosyalik HTML pano",
