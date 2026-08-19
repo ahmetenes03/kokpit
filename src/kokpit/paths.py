@@ -30,6 +30,15 @@ def db_path() -> Path:
     return kokpit_home() / "kokpit.duckdb"
 
 
+def export_path() -> Path:
+    """Default target of ``kokpit export``; ``--out`` sends the document anywhere else.
+
+    Under KOKPIT_HOME like everything else kokpit writes, so a dashboard has one directory
+    to watch and a `rm -rf $KOKPIT_HOME` still removes every file kokpit ever created.
+    """
+    return kokpit_home() / "export.json"
+
+
 def claude_projects_dir() -> Path:
     """Where Claude Code stores session JSONL files. Read-only source.
 

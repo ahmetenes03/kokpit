@@ -17,17 +17,18 @@ Bağımlılık listesi: Python stdlib + DuckDB.
 ```
 $ pip install -e ".[dev]"
 $ kokpit --help
-usage: kokpit [-h] {log,runs,summary,ingest,report} ...
+usage: kokpit [-h] {log,runs,summary,ingest,report,export} ...
 
 Personal agentic engineering cockpit
 
 positional arguments:
-  {log,runs,summary,ingest,report}
+  {log,runs,summary,ingest,report,export}
     log                 append one run record
     runs                list runs, newest first
     summary             aggregate stats over runs
     ingest              load runlog + Claude Code sessions into the warehouse
     report              aggregates over the warehouse
+    export              write every report into one JSON document
 ```
 
 ## Gerçek veri olmadan dene (demo)
@@ -80,7 +81,7 @@ adları `ornek`, oturumlar uydurma, fiyatlanamayan model her ağaca bilerek ekil
 
 ```
  (1) senin otomasyonların ──kokpit log──> ~/.kokpit/runlog.jsonl ─┐
-                                                                  ├─ingest─> ~/.kokpit/kokpit.duckdb ─> report
+                                                                  ├─ingest─> ~/.kokpit/kokpit.duckdb ─> report / export
  (2) Claude Code ──kendiliğinden──> ~/.claude/projects/**/*.jsonl ─┘       (fact_runs + raw_claude_events)
 ```
 
@@ -175,7 +176,39 @@ Diğer raporlar: `kokpit report projects` (proje klasörü başına, oturum say�
 `kokpit report runs` (runlog'un tek satırlık özeti). Pencere `--days N` ile ayarlanır
 (varsayılan: `daily` 14, diğerleri 30 tam UTC günü, bugün dahil). Her rapor `--json`
 kabul eder; JSON çıktı tablodaki her sütunu **ve** ham `recorded_cost` / `estimated_cost`
-alanlarını taşır — ileride yapılacak panonun besleneceği yüzey budur.
+alanlarını taşır — panonun besleneceği yüzey budur (aşağıya bak).
+
+### Dışa aktarma (pano beslemesi)
+
+`kokpit export` dört raporun tamamını **tek bir JSON belgesine** yazar; pano dört ayrı
+komut çağırmak yerine bu dosyayı okur:
+
+```
+$ kokpit export
+out       /tmp/kokpit-demo/export.json
+          30 days: daily 2, models 4, projects 2, runs 1 rows
+          kokpit 0.2.0, 2,499 bytes
+```
+
+Belgenin şekli: `generated_at` (ISO-8601 UTC damgası), `kokpit_version` (kurulu sürüm;
+kurulmamış bir ağaçtan çalışıyorsa `unknown`), `days` ve `reports` → `daily` / `models` /
+`projects` / `runs`. Satırlar raporların `--json` çıktısındaki alanların aynısıdır.
+
+- `--days N` **dört rapora da aynı** pencereyi verir (varsayılan 30 tam UTC günü, bugün
+  dahil). Tek başına `report daily` 14 gün kullanır; panodaki günlük grafiğin model
+  tablosuyla aynı dönemi anlatması için dışa aktarımda tek pencere vardır ve `days`
+  belgenin içinde taşınır.
+- `--out PATH` hedefi değiştirir (varsayılan `$KOKPIT_HOME/export.json`), `--out -` ise
+  belgeyi stdout'a yazar: `kokpit export --out - | jq .reports.models`. Stdout modunda
+  çıktıda belgeden başka hiçbir şey olmaz, dosya da yazılmaz.
+- Dosya **atomik** yazılır: aynı klasörde geçici bir dosyaya yazılıp `os.replace` ile yerine
+  taşınır. Yarıda kalan bir yazım (disk dolu, Ctrl-C) bir önceki dışa aktarımı bozmaz; pano
+  hiçbir zaman yarım belge okumaz.
+- Dosya `ensure_ascii=True` ile yazılır (Türkçe proje/model adları `\uXXXX` kaçışlarıyla
+  korunur) ve varsayılan olarak sıkıştırılmıştır; `--pretty` okunabilir/diff'lenebilir
+  biçim verir.
+- Dışa aktarma **salt-okunur** bir işlemdir: `ingest`'in aksine runlog'a kendi kaydını
+  yazmaz — dakikada bir yenilenen bir pano runlog'u şişirmesin diye.
 
 ## Maliyet nasıl hesaplanır
 
@@ -199,4 +232,4 @@ sayılmaz, fiyatlanmaz ve `+?` ile bildirilir.
 - `AGENTS.md` — bu depoda çalışacak ajanlar için kurallar
 - `SPEC.md` — kapsam ve hedef-dışı listesi; `CHANGELOG.md` — sürüm geçmişi
 
-Testler: `python -m pytest -q` (197 test). Yeşil değilse özellik "bitti" sayılmaz.
+Testler: `python -m pytest -q` (211 test). Yeşil değilse özellik "bitti" sayılmaz.

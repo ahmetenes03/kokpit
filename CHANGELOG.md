@@ -6,6 +6,14 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
 ## [Yayınlanmamış]
 
 ### Eklendi
+- **`kokpit export`** — panonun besleneceği tek JSON belgesi: `generated_at` (ISO-8601 UTC),
+  `kokpit_version`, `days` ve `reports` → `daily`/`models`/`projects`/`runs`. `--out PATH`
+  (varsayılan `$KOKPIT_HOME/export.json`), `--out -` ile stdout, `--pretty` ile okunabilir
+  biçim; varsayılan çıktı sıkıştırılmış ve `ensure_ascii=True`. `--days N` **dört rapora da
+  aynı** pencereyi verir (varsayılan 30; tek başına `report daily` 14 kullanır) ve pencere
+  belgenin içinde taşınır. Dosya atomik yazılır (aynı klasörde geçici dosya + `os.replace`):
+  yarıda kalan yazım bir önceki dışa aktarımı bozmaz, pano yarım belge okumaz. Dışa aktarma
+  salt-okunurdur: `ingest`'in aksine runlog'a kendi kaydını yazmaz.
 - Dokümantasyon: `README.md`, `AGENTS.md`, `docs/kurulum-windows.md`, `docs/mimari.md`,
   bu dosya.
 - `kokpit log --meta KEY=VALUE` (tekrarlanabilir): `RunRecord.meta` artık CLI'dan

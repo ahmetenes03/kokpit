@@ -13,7 +13,7 @@ intervention. Docs are Turkish; code, identifiers and commit messages stay Engli
 | `claude_sessions.py` | Defensive Claude Code JSONL parser. Owns `EVENT_FIELDS` — the 13-field contract everything downstream depends on. |
 | `warehouse.py` | DuckDB schema (`raw_claude_events`, `fact_runs`, `ingest_files`), incremental ingest, watermarks. |
 | `pricing.py` | `PRICES_USD_PER_MTOK` table + `estimate_cost`. Approximate by design, hand-edited, no network. |
-| `reports.py` | `daily` / `models` / `projects` / `runs_overview`. Aggregate in SQL, price in Python, return JSON-safe dicts. |
+| `reports.py` | `daily` / `models` / `projects` / `runs_overview`, plus `export_document` (all four over one window). Aggregate in SQL, price in Python, return JSON-safe dicts. |
 | `cli.py` | argparse wiring + text table rendering only. No business logic lives here. |
 
 Tests mirror modules one-to-one in `tests/`; synthetic session fixtures live in
@@ -23,7 +23,7 @@ Tests mirror modules one-to-one in `tests/`; synthetic session fixtures live in
 
 ```bash
 pip install -e ".[dev]"          # editable install + pytest
-python -m pytest -q              # 197 tests, must be green before anything is "done"
+python -m pytest -q              # 211 tests, must be green before anything is "done"
 
 # synthetic ~/.claude/projects tree when there is no real data (stdlib only, deterministic):
 python scripts/demo_data.py --out /tmp/kokpit-demo/projects --days 14 --seed 42
@@ -35,6 +35,7 @@ kokpit ingest                    # 3 files seen, 3 loaded, 8 events, 2 parse err
 kokpit ingest                    # 3 files seen, 0 loaded, 3 unchanged  (idempotence)
 kokpit report daily
 kokpit report models --json
+kokpit export --out -             # every report in one JSON document (dashboard feed)
 ```
 
 Always export `KOKPIT_HOME` before running the CLI in a sandbox: the default writes to
@@ -53,8 +54,9 @@ Always export `KOKPIT_HOME` before running the CLI in a sandbox: the default wri
    `epoch(ts)` instead. This is a real crash, not a style preference.
 5. **Recorded and estimated cost never mix.** `costUSD` is only accepted when it is a
    real number. Unknown model means unpriced and flagged (`+?`), never a fabricated zero.
-6. **Read-only toward sources.** Kokpit writes exactly two files, both under
-   `KOKPIT_HOME`: `runlog.jsonl` and `kokpit.duckdb`.
+6. **Read-only toward sources.** Kokpit writes three files, all under `KOKPIT_HOME` by
+   default: `runlog.jsonl`, `kokpit.duckdb`, and `export.json` (`kokpit export --out` may
+   send that one elsewhere; it is written atomically and never appends to the runlog).
 7. **Schema follows the contract.** Warehouse DDL is derived from `EVENT_FIELDS`; adding
    a parser field without a declared type must fail loudly at import, not silently drop.
 8. **Windows-first paths, OS-agnostic code.** `pathlib` everywhere. CLI output is UTF-8:

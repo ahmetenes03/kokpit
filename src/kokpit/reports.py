@@ -19,9 +19,14 @@ Three conventions hold across all reports:
 * **An event is counted once.** The same session file can sit under the scan root twice
   (a backup copy, a synced folder), which would double every total; reports read through
   ``_EVENTS``, which keeps one row per ``event_id``.
+
+``export_document`` bundles all four into a single JSON-safe document over one shared
+window — the feed a dashboard reads instead of shelling out four times.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from importlib import metadata
 from typing import Any
 
 import duckdb
@@ -35,6 +40,9 @@ UNKNOWN_PROJECT = "unknown-project"
 
 # Costs are reported to the micro-dollar; below that the pricing table's own error dominates.
 COST_DECIMALS = 6
+
+# One window for the whole export document (see ``export_document``), not per report.
+EXPORT_DEFAULT_DAYS = 30
 
 # Bucket expressions. Module constants only — never caller input, so inlining them is safe.
 _DAY_BUCKET = f"COALESCE(strftime(ts, '%Y-%m-%d'), '{UNKNOWN_DATE}')"
@@ -132,6 +140,44 @@ def runs_overview(
         "runs_with_cost": int(with_cost),
         "self_runs": int(self_runs),
     }]
+
+
+def export_document(
+    con: duckdb.DuckDBPyConnection, days: int = EXPORT_DEFAULT_DAYS
+) -> dict[str, Any]:
+    """Every report in one JSON-safe document: the dashboard's single feed.
+
+    All four reports share **one** window, unlike the CLI where ``report daily`` defaults
+    to 14 days and the others to 30. A panel drawing the daily chart next to the model
+    table must not have to explain why the two disagree on the total, so the window is
+    validated once here and passed on unchanged — and it travels with the document, in
+    ``days``, because a number without its window is not a fact.
+
+    ``generated_at`` is an ISO-8601 UTC *string*, in the same shape as ``RunRecord.ts``:
+    the reader gets a stamp it can parse, and no TIMESTAMPTZ is ever materialized (see
+    the ``warehouse`` module docstring). ``kokpit_version`` says which code produced the
+    numbers; ``unknown`` when kokpit runs from a source tree with no installed metadata.
+    """
+    window = _window_days(days)  # once, before any query: a bad window fails as one error
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "kokpit_version": _version(),
+        "days": window,
+        "reports": {
+            "daily": daily(con, window),
+            "models": models(con, window),
+            "projects": projects(con, window),
+            "runs": runs_overview(con, window),
+        },
+    }
+
+
+def _version() -> str:
+    """Installed package version, or ``'unknown'`` — never a guess, never an import of self."""
+    try:
+        return metadata.version("kokpit")
+    except metadata.PackageNotFoundError:  # running from a checkout that was never installed
+        return "unknown"
 
 
 def _by_bucket(

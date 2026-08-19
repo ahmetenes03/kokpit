@@ -47,3 +47,8 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - HIGH: self-log metrikleri çarpıtıyordu → agent='kokpit' varsayılan dışlanır (self_runs ayrı), --include-self/KOKPIT_SELF_LOG=0.
 - HIGH: gece yarısı saat-penceresi flake'i düzeltildi. +MEDIUM/LOW: --force, overflow, --meta dup, test sertleştirme.
 - 197 test yeşil; 20/20 mutasyon yakalandı. Fable bağımsız probe: marker uyarısı + self-log ayrımı çalışıyor.
+
+## 08:0x UTC+3 — Dilim 8 — export + eval tasarımı (kullanıcı döndü, döngü kapanıyor)
+- `kokpit export`: atomik yazım (tmp+os.replace), tek pencere, 14 test; toplam 211 yeşil.
+- docs/eval-tasarim-taslagi.md: v0 tasarım önerisi + sahiple tartışılacak 9 açık soru (en kritiği: ağa çıkma istisnası).
+- Codex parser dilimi bilinçli bekletildi: kullanıcıyla lokale taşıma + açık soruların cevabı önce.

@@ -1,20 +1,21 @@
-"""Kokpit CLI. Subcommands: log, runs, summary (M1); ingest, report (M2-M4)."""
+"""Kokpit CLI. Subcommands: log, runs, summary (M1); ingest, report (M2-M4); export (M5)."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import duckdb
 
 from . import reports as rp
 from . import runlog as rl
 from . import warehouse as wh
-from .paths import claude_projects_dir, db_path, demo_marker, runlog_path
+from .paths import claude_projects_dir, db_path, demo_marker, export_path, runlog_path
 from .pricing import PRICES_AS_OF
 
 
@@ -271,6 +272,69 @@ def _cell(value: Any) -> str:
     return _sanitize(str(value))
 
 
+def _cmd_export(args: argparse.Namespace) -> int:
+    """Every report in one JSON document — the feed a dashboard reads.
+
+    Read-only on purpose: unlike ``ingest`` this appends **nothing** to the runlog. An
+    export asks the warehouse a question, it is not a run of the owner's — and a panel
+    refreshing every minute would otherwise write a runlog record every minute and bury
+    the owner's real runs under them.
+    """
+    con = wh.connect(db_path())
+    try:
+        document = rp.export_document(con, args.days)
+    finally:
+        con.close()
+    if args.out == "-":  # stdout is being piped into something: the document and nothing else
+        _dump_json(document, sys.stdout, args.pretty)
+        return 0
+    path = Path(args.out) if args.out else export_path()
+    _write_atomic(path, document, args.pretty)
+    print(f"out       {path}")
+    print(f"          {document['days']} days: "
+          + ", ".join(f"{name} {len(rows)}" for name, rows in document["reports"].items())
+          + " rows")
+    print(f"          kokpit {document['kokpit_version']}, {path.stat().st_size:,} bytes")
+    return 0
+
+
+def _write_atomic(path: Path, document: dict[str, Any], pretty: bool) -> None:
+    """Write through a temp file in the same directory, then rename it into place.
+
+    A dashboard polling ``export.json`` must never read half a document, and a crash
+    mid-write must not destroy the last good export: the bytes land in a neighbouring temp
+    file, reach the disk, and only then take the name in one ``os.replace`` (atomic on
+    POSIX and on Windows alike, existing destination included). Anything that goes wrong on
+    the way takes the temp file with it and leaves the previous export exactly as it was.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            _dump_json(document, f, pretty)
+            f.flush()
+            os.fsync(f.fileno())  # the rename is atomic only over bytes that got to the disk
+        os.replace(temp, path)
+    except BaseException:  # including Ctrl-C: no half-written .tmp is left behind either
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def _dump_json(document: dict[str, Any], stream: TextIO, pretty: bool) -> None:
+    """One document → one stream, in the single serialization the export has.
+
+    ``ensure_ascii=True`` for the same reason every other JSON surface uses it: the file is
+    read on machines whose code page is not UTF-8. Compact by default because a program
+    parses this; ``--pretty`` trades the bytes for a file a human can read and diff.
+    """
+    if pretty:
+        json.dump(document, stream, ensure_ascii=True, indent=2)
+    else:
+        json.dump(document, stream, ensure_ascii=True, separators=(",", ":"))
+    stream.write("\n")  # text files end with a newline; JSON parsers ignore trailing space
+
+
 # Control characters are stripped from every text cell: a project or task name is data, and
 # data must not move the cursor, clear the screen or colour the output. Tab survives (it is
 # whitespace, not an escape), DEL and everything below space become '?'.
@@ -359,6 +423,16 @@ def build_parser() -> argparse.ArgumentParser:
     _add_include_self(rp_, "count kokpit's own ingest records too (`report runs` only)")
     rp_.add_argument("--json", action="store_true")
     rp_.set_defaults(func=_cmd_report)
+
+    ex = sub.add_parser("export", help="write every report into one JSON document")
+    ex.add_argument("--out", default=None,
+                    help="target file (default: $KOKPIT_HOME/export.json; '-' writes stdout)")
+    ex.add_argument("--days", type=int, default=rp.EXPORT_DEFAULT_DAYS,
+                    help="one window for every report, in whole UTC days, today included "
+                         f"(default: {rp.EXPORT_DEFAULT_DAYS}; `report daily` on its own uses 14)")
+    ex.add_argument("--pretty", action="store_true",
+                    help="indent the JSON for reading (default: compact, single line)")
+    ex.set_defaults(func=_cmd_export)
 
     return p
 

@@ -22,5 +22,13 @@
   "M5_docs_review": {
     "desc": "README/AGENTS/kurulum docs + adversarial review findings addressed",
     "status": "passing"
+  },
+  "V03_export": {
+    "desc": "kokpit export: tum raporlar tek atomik JSON (dashboard beslemesi)",
+    "status": "passing"
+  },
+  "V03_eval_design": {
+    "desc": "eval runner v0 tasarim dokumani (docs/eval-tasarim-taslagi.md)",
+    "status": "passing"
   }
 }
