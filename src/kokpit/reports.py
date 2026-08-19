@@ -27,6 +27,7 @@ from typing import Any
 import duckdb
 
 from .pricing import estimate_cost
+from .runlog import SELF_AGENT
 
 UNKNOWN_DATE = "unknown-date"
 UNKNOWN_MODEL = "unknown-model"
@@ -42,6 +43,12 @@ _PROJECT_BUCKET = f"COALESCE(NULLIF(project, ''), '{UNKNOWN_PROJECT}')"
 
 # ts IS NULL survives every window: an unreadable stamp is a fact, not a filter.
 _WINDOW = "(ts IS NULL OR ts >= date_trunc('day', now()) - to_days(CAST(? AS INTEGER) - 1))"
+
+# Kokpit's own ingest records sit in the same runlog as the owner's automations; folding
+# them into the headline rates flatters them (see ``runlog.is_self_run``). Module constant
+# built from a module constant — never caller input, so inlining it is safe. COALESCE
+# because a runlog row with no agent at all must stay on the owner's side of the fence.
+_SELF_RUN = f"COALESCE(agent = '{SELF_AGENT}', false)"
 
 # Read events through here, never from the raw table: a duplicated file (backup copy under
 # the scan root) must not double a bill. Lowest source_file wins so the pick is stable.
@@ -91,17 +98,28 @@ def projects(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[dict]
     return sorted(rows, key=lambda r: (-r["total_cost"], r["project"]))
 
 
-def runs_overview(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[dict]:
+def runs_overview(
+    con: duckdb.DuckDBPyConnection, since_days: int = 30, include_self: bool = False
+) -> list[dict]:
     """Single-row summary of ``fact_runs`` (the owner's own runlog), always one row.
 
     ``total_cost`` is recorded cost only: the runlog is Kokpit's own write surface, so a
     missing cost there is a gap to fix at logging time, not something to guess at. Compare
     with ``runs_with_cost`` before trusting it.
+
+    Kokpit's own ingest records are excluded from every number here unless
+    ``include_self=True``, because a scheduled ingest that always succeeds would otherwise
+    decide the success rate of the owner's real runs. ``self_runs`` counts them either
+    way, so the row says what it left out instead of hiding it.
     """
-    runs, ok, interventions, total_cost, with_cost = con.execute(
-        "SELECT count(*), count(*) FILTER (WHERE status = 'ok'), "
-        "count(*) FILTER (WHERE intervention), COALESCE(sum(cost_usd), 0.0), "
-        "count(*) FILTER (WHERE cost_usd IS NOT NULL) "
+    counted = "true" if include_self else f"NOT {_SELF_RUN}"
+    runs, ok, interventions, total_cost, with_cost, self_runs = con.execute(
+        f"SELECT count(*) FILTER (WHERE {counted}), "
+        f"count(*) FILTER (WHERE {counted} AND status = 'ok'), "
+        f"count(*) FILTER (WHERE {counted} AND intervention), "
+        f"COALESCE(sum(cost_usd) FILTER (WHERE {counted}), 0.0), "
+        f"count(*) FILTER (WHERE {counted} AND cost_usd IS NOT NULL), "
+        f"count(*) FILTER (WHERE {_SELF_RUN}) "
         f"FROM fact_runs WHERE {_WINDOW}",
         [_window_days(since_days)],
     ).fetchone()
@@ -112,6 +130,7 @@ def runs_overview(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[
         "intervention_rate": round(interventions / runs, 3) if runs else None,
         "total_cost": round(float(total_cost), COST_DECIMALS),
         "runs_with_cost": int(with_cost),
+        "self_runs": int(self_runs),
     }]
 
 

@@ -11,6 +11,9 @@ from typing import Any, Iterator
 
 VALID_STATUS = {"ok", "fail", "partial"}
 
+# The agent name kokpit writes on its own records (see ``cli._self_log``).
+SELF_AGENT = "kokpit"
+
 
 @dataclass
 class RunRecord:
@@ -97,8 +100,27 @@ def _quoted(expr: str) -> str:
     return repr(expr if len(expr) <= 40 else expr[:37] + "...")
 
 
-def summarize(rows: list[dict]) -> dict[str, Any]:
-    """Aggregate whatever the runlog holds. Values that drifted off-type never crash the sum."""
+def is_self_run(row: dict) -> bool:
+    """Is this one of kokpit's own records (``agent == 'kokpit'``)?
+
+    Kokpit logs every ingest into the same runlog it reports on, so without this
+    distinction its own rows drown the owner's: a nightly scheduled ingest that always
+    succeeds pulls the success rate of two real runs from 0.5 to 0.96. The rows are never
+    dropped — they are counted separately as ``self_runs``.
+    """
+    return row.get("agent") == SELF_AGENT
+
+
+def summarize(rows: list[dict], include_self: bool = False) -> dict[str, Any]:
+    """Aggregate whatever the runlog holds. Values that drifted off-type never crash the sum.
+
+    Kokpit's own ingest records are left out by default (see :func:`is_self_run`);
+    ``include_self=True`` folds them back in. Either way ``self_runs`` reports how many
+    of them the rows held, so what was skipped stays visible.
+    """
+    self_runs = sum(1 for r in rows if is_self_run(r))
+    if not include_self:
+        rows = [r for r in rows if not is_self_run(r)]
     n = len(rows)
     ok = sum(1 for r in rows if r.get("status") == "ok")
     interventions = sum(1 for r in rows if r.get("intervention"))
@@ -116,6 +138,7 @@ def summarize(rows: list[dict]) -> dict[str, Any]:
         "tokens_out": sum(as_count(r.get("tokens_out")) for r in rows),
         "cache_read": sum(as_count(r.get("cache_read")) for r in rows),
         "cache_write": sum(as_count(r.get("cache_write")) for r in rows),
+        "self_runs": self_runs,
     }
 
 

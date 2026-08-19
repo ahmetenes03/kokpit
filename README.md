@@ -40,7 +40,10 @@ $ python scripts/demo_data.py --out /tmp/kokpit-deneme/projects --days 14 --seed
 out       /tmp/kokpit-deneme/projects
           3 projects, 9 session files, 185 events, 5 malformed lines
 window    2026-08-06 .. 2026-08-19 (14 days, seed 42)
-next      set KOKPIT_CLAUDE_DIR to the path above, then run: kokpit ingest
+next      set BOTH, or these fake events end up in your real warehouse for good:
+            KOKPIT_HOME       = a scratch dir (kokpit writes only here)
+            KOKPIT_CLAUDE_DIR = /tmp/kokpit-deneme/projects
+          then run: kokpit ingest   (unset both again for your real data)
 
 $ export KOKPIT_HOME=/tmp/kokpit-deneme/home KOKPIT_CLAUDE_DIR=/tmp/kokpit-deneme/projects
 $ kokpit ingest
@@ -53,18 +56,25 @@ claude    /tmp/kokpit-deneme/projects
 $ kokpit report daily          # aşağıda 9 satırın ilki ve sonuncusu
 day         events     in     out    cache_r  cache_w  cache_share        cost
 ----------  ------  -----  ------  ---------  -------  -----------  ----------
-2026-08-07      15    392  14,484    669,191   14,705        0.999  ~$0.2485+?
+2026-08-07      15    392  14,484    669,191   14,705        0.999  ~$0.2343+?
 2026-08-19      18    777  22,639    722,595   10,417        0.999    ~$0.4587
 ```
+
+**İkisini de ayarla.** Yalnızca `KOKPIT_CLAUDE_DIR` verirsen demo olayları *gerçek*
+ambara (`~/.kokpit/kokpit.duckdb`) yazılır ve orada kalır: budama yalnızca o anki tarama
+köküne göre çalışır, gerçek veriye dönünce sahte satırlar silinmez. Üreteç ağacın köküne
+`KOKPIT-DEMO.txt` bırakır; `kokpit ingest` bu işareti görürse stderr'e uyarı yazar
+(bilerek yapıyorsan `KOKPIT_ALLOW_DEMO=1` ile sustur). Üreteç ayrıca içinde `*.jsonl`
+bulunan bir klasöre yazmayı (`--force` olmadan) ve `KOKPIT_CLAUDE_DIR`'in içine yazmayı
+reddeder — iki ağaç karışırsa sayılar bir daha ayrılamaz.
 
 Beklenen şekil: son 14 günün çoğunda bir satır (bugün dahil), `in` üç haneli, `cache_r`
 yüz binler — yani ~%99 cache payı, gerçek trafiğin şekli; maliyet `~$…` (tahmin karıştı)
 ve bazı satırlarda `+?` (ağaca kasten fiyatlanamayan bir model karıştırıldı). `parse errors`
 sıfır değildir: bozuk satırlar da bilerek üretilir, sayılır, çökme sebebi olmaz. Sayılar
 tohuma ve o günün tarihine göre değişir; aynı `--seed` aynı ağacı yazar. `report models`,
-`report projects` ve `report runs` de aynı ağaçta çalışır. Veri tamamen sahtedir (proje
-adları `ornek`, oturumlar uydurma) — gerçek bir `~/.claude` ağacının içine yazmayı üreteç
-reddeder.
+`report projects` ve `report runs` de aynı ağaçta çalışır. Veri tamamen sahtedir: proje
+adları `ornek`, oturumlar uydurma, fiyatlanamayan model her ağaca bilerek ekilir.
 
 ## İki veri akışı
 
@@ -104,10 +114,15 @@ tokens_in            1200
 tokens_out           3400
 cache_read           0
 cache_write          0
+self_runs            0
 skipped_malformed    0
 ```
 
 `kokpit runs --since 7d` aynı kayıtları yeniden eskiye listeler; `[I]` = elle müdahale.
+Kokpit'in **kendi** yutum kayıtları (`agent=kokpit`) bu sayıların hiçbirine karışmaz:
+gecede 24 kez çalışan bir zamanlanmış yutum, iki gerçek koşunun başarı oranını 0.5'ten
+0.96'ya çıkarırdı. Gizlenirler ama görünmez değildirler — `self_runs` kaç tane olduğunu
+söyler, `--include-self` hepsini geri getirir (`runs`, `summary` ve `report runs`).
 Kayda serbest alan eklemek için `--meta KEY=VALUE` (tekrarlanabilir):
 `kokpit log --task "gece raporu" --meta kaynak=n8n --meta calisma=42`. Değerler metin
 olarak saklanır ve `meta` alanı JSONL'de kalır (ambara taşınmaz, bkz. SPEC).
@@ -129,11 +144,14 @@ Yüklenen her dosya stderr'e bir satır düşer (`yükleniyor: <dosya> (<n> even
 reddettiği dosya `yüklenemedi: <yol>` ile bildirilir ve **yalnızca o dosya** atlanır, kaynaktan
 silinmiş dosyaların satırları da bu sırada ambardan düşer.
 
-Kokpit kendi yutumunu da runlog'a yazar (`task=kokpit ingest`, `agent=kokpit`, süre ve
-dosya/olay sayıları `meta`'da; reddedilen dosya varsa `partial`): kokpit kendi işini de
-ölçer. Kayıt yutum bittikten *sonra* eklenir, yani ambara bir sonraki yutumda girer —
-dogfooding, özyineleme değil. Kapatmak için `kokpit ingest --no-self-log`; runlog yazılamazsa
-stderr'e uyarı düşer, yutum yine başarılıdır.
+Kokpit kendi yutumunu da runlog'a yazar (`task=kokpit ingest`, `agent=kokpit`, süre ile
+dosya/olay/ayrıştırma-hatası sayıları `meta`'da; reddedilen dosya varsa `partial` — ayrıştırma
+hataları kaynaktaki normal kaymadır, durumu `partial` yapmaz ama `meta`'da sayılır): kokpit
+kendi işini de ölçer. Kayıt yutum bittikten *sonra* eklenir, yani ambara bir sonraki yutumda
+girer — dogfooding, özyineleme değil; raporlarda sahibinin koşularına da karışmaz (yukarı bak).
+Kapatmak için `kokpit ingest --no-self-log`, kalıcı kapatmak için `KOKPIT_SELF_LOG=0`; kaydın
+yazılıp yazılmadığını `--json` çıktısındaki `self_logged` söyler. Runlog yazılamazsa stderr'e
+uyarı düşer, yutum yine başarılıdır.
 
 ```
 $ kokpit report daily
@@ -181,4 +199,4 @@ sayılmaz, fiyatlanmaz ve `+?` ile bildirilir.
 - `AGENTS.md` — bu depoda çalışacak ajanlar için kurallar
 - `SPEC.md` — kapsam ve hedef-dışı listesi; `CHANGELOG.md` — sürüm geçmişi
 
-Testler: `python -m pytest -q` (154 test). Yeşil değilse özellik "bitti" sayılmaz.
+Testler: `python -m pytest -q` (197 test). Yeşil değilse özellik "bitti" sayılmaz.

@@ -16,10 +16,10 @@ Günaydın! Sen uyurken Kokpit'in ilk iki sürümü tamamlandı. Özet aşağıd
 
 | Metrik | Değer |
 |---|---|
-| Test | **154 yeşil** (`-W error` dahil), 0 kırmızı |
-| Commit | 8 (her dilim ayrı, mesajlar Türkçe) |
-| Çekişmeli inceleme bulgusu | 3 HIGH + 6 MEDIUM + 5 LOW — **tamamı düzeltildi**, her birine regresyon testi |
-| Mutasyon kontrolü | 57 tohum hata → 57 yakalandı (4 ayrı ajanın öz-denetimi) |
+| Test | **197 yeşil** (`-W error` dahil), 0 kırmızı |
+| Commit | 10 (her dilim ayrı, mesajlar Türkçe) |
+| Çekişmeli inceleme | 2 tur, 23 bulgu (1 KRİTİK + 5 HIGH + 8 MEDIUM + 9 LOW) — **tamamı düzeltildi** + regresyon testleri |
+| Mutasyon kontrolü | 77 tohum hata → 77 yakalandı |
 | İş bölümü | Orkestrasyon/inceleme/commit: Fable · Uygulama: 6 Opus alt-ajanı |
 
 ## Bilmen gereken tasarım kararları
@@ -36,15 +36,19 @@ Günaydın! Sen uyurken Kokpit'in ilk iki sürümü tamamlandı. Özet aşağıd
 # 1) Zip'i aç → C:\Projeler\kokpit  (vault'a DEĞİL — yerleşim kuralı)
 cd C:\Projeler\kokpit
 pip install -e ".[dev]"
-python -m pytest -q          # beklenen: 154 passed
+python -m pytest -q          # beklenen: 197 passed
 
 # 2) Önce demo ile dene (gerçek veriye dokunmadan)
+#    İKİ değişken de şart: yalnız KOKPIT_CLAUDE_DIR verirsen sahte olaylar GERÇEK ambara
+#    yazılır ve orada kalır (budama tarama köküne göre çalışır, geri dönünce silinmez).
 python scripts/demo_data.py --out $env:TEMP\kokpit-demo --days 7
+$env:KOKPIT_HOME = "$env:TEMP\kokpit-demo-home"
 $env:KOKPIT_CLAUDE_DIR = "$env:TEMP\kokpit-demo"
 kokpit ingest
 kokpit report daily
 
-# 3) Gerçek verinle
+# 3) Gerçek verinle  (demo değişkenlerini önce kaldır)
+Remove-Item Env:KOKPIT_HOME
 Remove-Item Env:KOKPIT_CLAUDE_DIR
 kokpit ingest                 # ~/.claude/projects'i okur (read-only)
 kokpit report daily
@@ -62,6 +66,6 @@ npx ccusage@latest daily      # mutabakat — sayılar NEDEN birebir tutmaz: doc
 
 ## Süreçten notlar (öğrenme günlüğün için)
 
-- Çekişmeli inceleme paranın karşılığını verdi: "taze gözle denetçi" deseni, üretici ajanların hiç görmediği 14 gerçek kusur buldu — en kritiği tam senin kurulumunda (Türkçe karakter + Windows pipe) patlayacaktı.
+- Çekişmeli inceleme iki turda da paranın karşılığını verdi: 1. tur senin kurulumunda patlayacak cp1252 çökmesini, 2. tur ise KRİTİK bir doküman hatasını yakaladı — sabah kabul adımları demo veriyi gerçek ambara kalıcı karıştıracaktı. Ders: incelemesiz hiçbir dilim 'bitti' değildir (dokümanlar dahil).
 - Her ajana "kendi işini mutasyonla test et" şartı koyduk; 57/57 yakalama bu disiplinin çıktısı.
 - Bu gece kendisi bir "uzun-ufuklu ajan koşusu" vakasıydı: FEATURES.json (hepsi failing başladı) + PROGRESS.md + dilim-başına-commit — alan haritasındaki harness desenlerinin birebir uygulaması.

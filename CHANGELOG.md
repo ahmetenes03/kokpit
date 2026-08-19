@@ -20,6 +20,12 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
   `agent=kokpit`, süre + `meta`'da dosya/olay sayıları, reddedilen dosya varsa `partial`).
   Kayıt yutumdan sonra eklenir, ambara bir sonraki yutumda girer; runlog yazılamazsa
   uyarı verilir ama yutum başarılı sayılır. `--no-self-log` ile kapatılır.
+- `--include-self` bayrağı (`kokpit runs`, `summary`, `report runs`) ve her üç yüzeyde
+  `self_runs` sayacı: kokpit'in kendi kayıtları gizlidir ama görünmez değildir.
+- `KOKPIT_SELF_LOG=0` (kalıcı `--no-self-log`) ve `KOKPIT_ALLOW_DEMO=1` (demo uyarısını
+  sustur) ortam anahtarları; `kokpit ingest --json` çıktısı `self_logged` taşıyor.
+- `scripts/demo_data.py --force` ve ağaç kökünde `KOKPIT-DEMO.txt` işareti; `kokpit
+  ingest` bu işareti görürse stderr'e uyarı yazıyor.
 
 ### Düzeltildi
 - **cp1252 konsolunda çökme:** CLI başlarken stdout/stderr'i UTF-8 +
@@ -46,6 +52,22 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
   `OverflowError` yerine anlaşılır bir hata veriyor.
 - Metin tablolarındaki ve `kokpit runs` listesindeki kontrol karakterleri (ANSI kaçışı,
   satır sonu, NUL, DEL) `?` ile değiştiriliyor: veri terminali sürükleyemez.
+- **Demo verisi gerçek ambara sızıyordu:** belgelenen tarif yalnızca `KOKPIT_CLAUDE_DIR`
+  ayarlıyordu, dolayısıyla sahte olaylar `~/.kokpit/kokpit.duckdb` dosyasına yazılıyor ve
+  budama kök bazlı olduğu için orada kalıyordu. Tarif artık iki değişkeni de ayarlayıp
+  kaldırıyor, üreteç bunu çıktısında söylüyor ve yutum demo işaretini görünce uyarıyor.
+- **Kendi kayıtları sahibin oranlarını belirliyordu:** `agent=kokpit` satırları
+  `summarize` ve `runs_overview` sayılarının dışında (24 zamanlanmış yutum, iki gerçek
+  koşunun başarı oranını 0.5'ten 0.962'ye taşıyordu); `--include-self` eski davranışı verir.
+- **Gece yarısı saatinde bugünün satırı yoktu:** üreteç en yeni oturumu capadan geriye
+  kaydırırken 00:00-00:59 UTC arasında dünkü güne düşüyordu; kuyruk artık günün geçmiş
+  kısmıyla sınırlanıyor.
+- **Demo üreteci iki ağacı birleştirebiliyordu:** içinde `*.jsonl` bulunan bir klasöre
+  (`--force` olmadan) ve `KOKPIT_CLAUDE_DIR`'in altına yazmak reddediliyor; `--days`
+  taşması (`10**6`) ham `OverflowError` yerine anlaşılır hata veriyor.
+- **`--meta` aynı anahtarı sessizce eziyordu:** tekrarlanan anahtar artık çıkış kodu 2
+  ile hata; kendi koşu kaydının `meta`'sı `parse_errors` ve `runlog_skipped_malformed`
+  sayaçlarını da taşıyor (durum yalnızca reddedilen dosya varsa `partial`).
 
 ### Değişti
 - `reports._cache_share` belgesi kesinleşti: oran `cache_read / (input + cache_read)`,

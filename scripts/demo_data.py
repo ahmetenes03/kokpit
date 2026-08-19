@@ -7,12 +7,14 @@ UTC days — so ``kokpit ingest`` and every report have something realistic to c
 
 * assistant entries carry a usage dict (input 3-80, output 50-2000, cache_read 1k-80k,
   cache_write 0-3k): cache-heavy, the way real Claude Code traffic is;
-* the model mix is opus/sonnet/haiku plus one model missing from ``pricing.py``, so the
-  reports show their ``+?`` marker instead of a fabricated zero;
+* the model mix is opus/sonnet/haiku plus one model missing from ``pricing.py``, planted
+  in every tree, so the reports show their ``+?`` marker instead of a fabricated zero;
 * one legacy entry keeps its usage at the top level and records ``costUSD``, so recorded
   and estimated cost both appear (and must not be mixed);
 * user turns carry no usage, some assistant entries are sidechains, and ~2% of the lines
-  are malformed (at least one per tree) — the parser has to count those, never raise.
+  are malformed (at least one per tree) — the parser has to count those, never raise;
+* a ``KOKPIT-DEMO.txt`` marker sits at the tree root, so ``kokpit ingest`` can warn when
+  fake sessions are about to land in the warehouse that holds the real ones.
 
 Deterministic: the same ``--seed`` writes byte-identical files within the same UTC hour
 (timestamps are anchored to the top of the current hour). Pass ``now=`` to :func:`generate`
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import sys
 import uuid
@@ -38,6 +41,19 @@ from typing import Any
 DEFAULT_OUT = Path("kokpit-demo") / "projects"
 DEFAULT_DAYS = 14
 DEFAULT_SEED = 42
+
+# Marker file at the tree root; ``kokpit.paths.DEMO_MARKER_NAME`` is the reader's copy of
+# this name (a test pins the two together — this script imports nothing from kokpit).
+DEMO_MARKER_NAME = "KOKPIT-DEMO.txt"
+DEMO_MARKER_TEXT = (
+    "Bu klasördeki oturum dosyaları scripts/demo_data.py tarafından üretilmiş SAHTE\n"
+    "Claude Code kayıtlarıdır; gerçek veri değildir.\n"
+    "\n"
+    "Yutmadan önce KOKPIT_HOME'u ayrı bir klasöre ayarla: demo olayları gerçek ambara\n"
+    "girerse orada kalır (budama yalnızca tarama köküne göre çalışır, kök değişince\n"
+    "eski satırlar silinmez). kokpit ingest bu dosyayı görürse uyarır; bilerek\n"
+    "yapıyorsan KOKPIT_ALLOW_DEMO=1 ile susturabilirsin.\n"
+)
 
 # Encoded project dir → the cwd it stands for. Fake on purpose ("ornek" = sample), and
 # Windows-first with one POSIX tree so both path shapes end up in the warehouse.
@@ -62,6 +78,12 @@ PROJECT_COUNT = (3, len(PROJECTS))
 SESSIONS_PER_PROJECT = (2, 5)
 ENTRIES_PER_SESSION = (6, 40)
 GAP_SECONDS = (5, 240)          # wall-clock distance between two entries of one session
+
+# The first session of a tree carries two planted entries, so that no seed can draw a
+# tree without them: the legacy shape (top-level usage + recorded costUSD) and one entry
+# on the unpriced model (so every models report really does show its "+?" marker).
+LEGACY_ENTRY_INDEX = 1
+UNPRICED_ENTRY_INDEX = 2
 
 # Token counts per assistant turn (inclusive bounds), cache-heavy the way real traffic is.
 INPUT_TOKENS = (3, 80)
@@ -91,20 +113,26 @@ def generate(
     days: int = DEFAULT_DAYS,
     seed: int = DEFAULT_SEED,
     now: datetime | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Write the demo tree under ``out_dir``; returns exact counts for what was written.
 
     The window matches what the reports ask for — whole UTC days, today included — so
     ``demo_data.py --days N`` followed by ``kokpit report daily --days N`` shows every
-    generated event, and one session always ends within the last hour so today has a row.
-    Files from an earlier run with the same seed are overwritten, not appended to.
+    generated event, and one session always ends within today so today has a row.
+    The marker file goes down before the sessions do: an interrupted tree is still a demo
+    tree and must still be recognizable as one. A target that already holds session files
+    is refused unless ``force`` — see :func:`_checked_out_dir`; with ``force`` the files of
+    an earlier run with the same seed are overwritten, not appended to.
     """
     days = _window_days(days)
-    out_dir = _checked_out_dir(Path(out_dir))
+    out_dir = _checked_out_dir(Path(out_dir), force)
     rng = random.Random(seed)
     anchor = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(
         minute=0, second=0, microsecond=0)
-    window_start = anchor.replace(hour=0) - timedelta(days=days - 1)
+    window_start = _window_start(anchor, days)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / DEMO_MARKER_NAME).write_text(DEMO_MARKER_TEXT, encoding="utf-8", newline="\n")
     summary: dict[str, Any] = {
         "out": str(out_dir),
         "projects": 0,
@@ -159,8 +187,10 @@ def _session_lines(
     Offsets are drawn first and squeezed to fit the window, then the session is placed:
     no entry lands in the future, and none falls out of the reporting window. The first
     session of the tree (``slot == 0``) is the deliberately awkward one — it carries the
-    legacy top-level-usage entry and a malformed line, so every tree exercises recorded
-    cost and the parser's error counter no matter which seed drew it.
+    legacy top-level-usage entry, an entry on the unpriced model and a malformed line, so
+    every tree exercises recorded cost, the ``+?`` marker and the parser's error counter
+    no matter which seed drew it (the shortest session still has six entries, so both
+    planted indexes always exist).
     """
     special = slot == 0
     count = rng.randint(*ENTRIES_PER_SESSION)
@@ -173,19 +203,22 @@ def _session_lines(
     for index, offset in enumerate(offsets):
         moment = start + timedelta(seconds=offset)
         unlucky = rng.random() < MALFORMED_SHARE
-        if unlucky or (special and index == 1):
+        if unlucky or (special and index == LEGACY_ENTRY_INDEX):
             lines.append(_malformed_line(rng, _stamp(moment)))
             malformed += 1
         if rng.random() < BLANK_LINE_SHARE:
             lines.append("")
         user_turn = rng.random() < USER_TURN_SHARE
-        # A session opens with a user turn; the special session's second entry is always
-        # the legacy one, so no seed can produce a tree without a recorded cost in it.
-        if index == 0 or (user_turn and not (special and index == 1)):
+        planted = special and index in (LEGACY_ENTRY_INDEX, UNPRICED_ENTRY_INDEX)
+        # A session opens with a user turn; a planted index is always an assistant turn,
+        # so no seed can produce a tree without a recorded cost or an unpriced model.
+        if index == 0 or (user_turn and not planted):
             entry = _user_entry(rng, session_id, cwd, moment, parent)
         else:
-            entry = _assistant_entry(rng, session_id, cwd, moment, parent,
-                                     legacy=special and events == 0)
+            entry = _assistant_entry(
+                rng, session_id, cwd, moment, parent,
+                legacy=special and index == LEGACY_ENTRY_INDEX,
+                model=UNPRICED_MODEL if special and index == UNPRICED_ENTRY_INDEX else None)
             events += 1
         parent = entry["uuid"]
         lines.append(json.dumps(entry, ensure_ascii=False))
@@ -223,9 +256,15 @@ def _session_start(
     half the days empty and the daily report stops looking like a history. Each session
     gets its own slice of the window instead, and the last one ends within the final hour
     so ``report daily`` always has a row for today.
+
+    The tail is clamped to the part of today that has actually elapsed: between 00:00 and
+    01:00 UTC the anchor *is* midnight, and stepping back from it would land the newest
+    event on yesterday — a tree with no row for today, and a test that fails once a day.
+    In that first hour the tail is zero and the newest event sits exactly on 00:00.
     """
     room = max((anchor - window_start).total_seconds() - duration, 0.0)
-    offset = max(room - rng.uniform(0, RECENT_TAIL_SECONDS), 0.0) if recent \
+    tail = min(RECENT_TAIL_SECONDS, (anchor - anchor.replace(hour=0)).total_seconds())
+    offset = max(room - rng.uniform(0, tail), 0.0) if recent \
         else room * (slot + rng.random()) / slots
     return window_start + timedelta(seconds=offset)
 
@@ -253,10 +292,16 @@ def _assistant_entry(
     moment: datetime,
     parent: str | None,
     legacy: bool,
+    model: str | None = None,
 ) -> dict[str, Any]:
-    """An assistant turn with token usage; ``legacy`` writes the older top-level shape."""
-    model = rng.choices([name for name, _ in MODEL_WEIGHTS],
+    """An assistant turn with token usage; ``legacy`` writes the older top-level shape.
+
+    ``model`` overrides the random draw for a planted entry. The draw still happens, so
+    planting one entry does not shift the rest of the tree for a given seed.
+    """
+    drawn = rng.choices([name for name, _ in MODEL_WEIGHTS],
                         [weight for _, weight in MODEL_WEIGHTS])[0]
+    model = model or drawn
     usage = _usage(rng)
     entry: dict[str, Any] = {
         "type": "assistant",
@@ -313,19 +358,60 @@ def _stamp(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
-def _checked_out_dir(out_dir: Path) -> Path:
-    """Absolute output dir, refusing to scribble inside a real Claude Code tree.
+def _checked_out_dir(out_dir: Path, force: bool) -> Path:
+    """Absolute output dir, refusing the three ways demo data can pollute real data.
 
-    Kokpit is read-only toward its sources; a demo generator aimed at ``~/.claude`` would
-    quietly mix fake sessions into real ones, and every later report would be a lie.
+    Kokpit is read-only toward its sources; a demo generator aimed at ``~/.claude`` — or
+    at whatever ``KOKPIT_CLAUDE_DIR`` currently points to — would quietly mix fake
+    sessions into real ones, and every later report would be a lie. A directory that
+    already holds session files is refused too: merging two trees doubles counts that
+    nothing downstream can separate again, so it takes ``--force``.
     """
-    try:
-        resolved = out_dir.expanduser().resolve()
-    except (OSError, RuntimeError):  # unresolvable path (no home dir, symlink loop)
-        resolved = out_dir.absolute()
+    resolved = _absolute(out_dir)
     if any(part.lower() == ".claude" for part in resolved.parts):
         raise ValueError(f"refusing to write demo data into a real Claude Code tree: {resolved}")
+    source_root = os.environ.get("KOKPIT_CLAUDE_DIR") or ""  # empty means unset, as in paths.py
+    if source_root and _inside(resolved, _absolute(Path(source_root))):
+        raise ValueError("refusing to write demo data into KOKPIT_CLAUDE_DIR "
+                         f"(the session root kokpit reads): {resolved} "
+                         "-- unset that variable first if it already points at a demo tree")
+    existing = None if force else _first_session_file(resolved)
+    if existing is not None:
+        raise ValueError("refusing to merge demo data into a directory that already holds "
+                         f"session files: {existing} (use --force to write anyway)")
     return resolved
+
+
+def _absolute(path: Path) -> Path:
+    try:
+        return path.expanduser().resolve()
+    except (OSError, RuntimeError):  # unresolvable path (no home dir, symlink loop)
+        return path.absolute()
+
+
+def _inside(path: Path, other: Path) -> bool:
+    """Is ``path`` ``other`` itself or below it? (both already absolute)"""
+    return path == other or other in path.parents
+
+
+def _first_session_file(directory: Path) -> Path | None:
+    """Lowest ``*.jsonl`` already under the target, or None. Unlistable target counts empty."""
+    try:
+        return min((p for p in directory.rglob("*.jsonl") if p.is_file()), key=str, default=None)
+    except OSError:  # pragma: no cover - target replaced/unreadable mid-scan
+        return None
+
+
+def _window_start(anchor: datetime, days: int) -> datetime:
+    """First instant of the window: midnight of the oldest UTC day it covers.
+
+    A count so large that the window leaves the calendar is an error with a friendly line
+    rather than an ``OverflowError`` traceback — the same rule as ``runlog.parse_since``.
+    """
+    try:
+        return anchor.replace(hour=0) - timedelta(days=days - 1)
+    except (OverflowError, ValueError):
+        raise ValueError(f"--days window is out of range: {days}") from None
 
 
 def _window_days(days: Any) -> int:
@@ -349,6 +435,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"spread entries over this many whole UTC days (default: {DEFAULT_DAYS})")
     p.add_argument("--seed", type=int, default=DEFAULT_SEED,
                    help=f"same seed, same tree (default: {DEFAULT_SEED})")
+    p.add_argument("--force", action="store_true",
+                   help="write even if the target already holds session files (they merge)")
     return p
 
 
@@ -365,7 +453,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _use_utf8_output()
     try:
-        summary = generate(Path(args.out), days=args.days, seed=args.seed)
+        summary = generate(Path(args.out), days=args.days, seed=args.seed, force=args.force)
     except (ValueError, OSError) as e:
         print(f"demo_data: error: {e}", file=sys.stderr)
         return 2
@@ -374,7 +462,13 @@ def main(argv: list[str] | None = None) -> int:
           f"{summary['events']} events, {summary['malformed_lines']} malformed lines")
     print(f"window    {summary['window_start']} .. {summary['window_end']} "
           f"({summary['days']} days, seed {summary['seed']})")
-    print("next      set KOKPIT_CLAUDE_DIR to the path above, then run: kokpit ingest")
+    # Both variables, always: KOKPIT_CLAUDE_DIR alone points the reader at the demo tree
+    # while kokpit keeps writing into the real ~/.kokpit, and demo rows that land there
+    # are never pruned again (pruning is scoped to the scan root).
+    print("next      set BOTH, or these fake events end up in your real warehouse for good:")
+    print("            KOKPIT_HOME       = a scratch dir (kokpit writes only here)")
+    print(f"            KOKPIT_CLAUDE_DIR = {summary['out']}")
+    print("          then run: kokpit ingest   (unset both again for your real data)")
     return 0
 
 

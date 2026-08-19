@@ -144,6 +144,8 @@ bir sapma yaratır. Beklenti "aynı sayı" değil, **aynı büyüklük mertebesi
 |---|---|
 | `0 files seen` | Claude Code oturum klasörü bulunamadı. Yol yanlışsa hata vermez, boş sayar. `dir $env:USERPROFILE\.claude\projects` ile kontrol et, gerekirse `KOKPIT_CLAUDE_DIR` ayarla. |
 | `(no data - run kokpit ingest first?)` | Ambar boş. Önce `kokpit ingest`, sonra rapor. |
+| `UYARI: demo verisi gerçek ambara yükleniyor olabilir` | Yutulan kök `scripts/demo_data.py` ile üretilmiş (kökünde `KOKPIT-DEMO.txt` var). Demoyu denerken **`KOKPIT_HOME`'u da** ayrı bir klasöre ayarla: sahte satırlar gerçek ambara girerse orada kalır, çünkü budama yalnızca o anki tarama köküne göre çalışır. Bilerek yapıyorsan `$env:KOKPIT_ALLOW_DEMO = "1"`. Zaten karıştıysa `%USERPROFILE%\.kokpit\kokpit.duckdb` dosyasını sil ve gerçek veriyle yeniden yut. |
+| `kokpit runs` kendi yutumlarını göstermiyor | Kasıtlı: `agent=kokpit` kayıtları sahibinin başarı/müdahale oranlarını belirlemesin diye gizlenir (gecede 24 yutum, iki gerçek koşunun oranını 0.5'ten 0.96'ya taşır). Kaç tane olduğunu `self_runs` söyler; hepsini görmek için `--include-self` (`runs`, `summary`, `report runs`), hiç yazmamak için `--no-self-log` ya da kalıcı olarak `setx KOKPIT_SELF_LOG 0`. |
 | Rapor boş ama yutum olay saydı | Pencere dar olabilir: `--days 90` dene. Tarihi okunamayan satırlar `unknown-date` kovasında görünür, kaybolmaz. |
 | `kokpit: error: days must be >= 1` | `--days` en az 1 olmalı; bugün = `--days 1`. |
 | `kokpit: error: unusable --since value` | `--since` biçimi pozitif bir sayı + birim: `7d`, `24h`, `90m`. `0d` ve `-1d` bir pencere tanımlamaz. |

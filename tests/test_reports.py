@@ -335,7 +335,7 @@ def test_runs_overview_summarizes_fact_runs(tmp_path: Path):
     (satir,) = rp.runs_overview(con, 30)
     assert satir == {
         "runs": 4, "ok": 2, "success_rate": 0.5, "intervention_rate": 0.25,
-        "total_cost": 0.3, "runs_with_cost": 2,
+        "total_cost": 0.3, "runs_with_cost": 2, "self_runs": 0,
     }
     con.close()
 
@@ -344,8 +344,40 @@ def test_runs_overview_is_one_row_even_when_empty(tmp_path: Path):
     con = wh.connect(tmp_path / "k.duckdb")
     assert rp.runs_overview(con, 30) == [{
         "runs": 0, "ok": 0, "success_rate": None, "intervention_rate": None,
-        "total_cost": 0.0, "runs_with_cost": 0,
+        "total_cost": 0.0, "runs_with_cost": 0, "self_runs": 0,
     }]
+    con.close()
+
+
+def test_runs_overview_excludes_kokpits_own_runs_by_default(tmp_path: Path):
+    """Regresyon: 24 zamanlanmis yutum, 2 gercek kosunun oranini 0.5'ten 0.962'ye cikariyordu."""
+    p = tmp_path / "runlog.jsonl"
+    rl.append_run(p, rl.RunRecord(task="gece raporu", agent="n8n", status="ok", cost_usd=0.25))
+    rl.append_run(p, rl.RunRecord(task="deneme", agent="n8n", status="fail", intervention=True))
+    for _ in range(24):
+        rl.append_run(p, rl.RunRecord(task="kokpit ingest", agent=rl.SELF_AGENT, status="ok"))
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_runlog(con, p)
+
+    (satir,) = rp.runs_overview(con, 30)
+    assert satir["runs"] == 2 and satir["ok"] == 1
+    assert satir["success_rate"] == 0.5 and satir["intervention_rate"] == 0.5
+    assert satir["total_cost"] == 0.25 and satir["runs_with_cost"] == 1
+    assert satir["self_runs"] == 24                  # gizlenen sayilir, gorunmez degil
+
+    (hepsi,) = rp.runs_overview(con, 30, include_self=True)
+    assert hepsi["runs"] == 26 and hepsi["ok"] == 25  # eski davranis: bayrakla geri gelir
+    assert hepsi["success_rate"] == 0.962 and hepsi["self_runs"] == 24
+    con.close()
+
+
+def test_runs_overview_keeps_rows_whose_agent_is_missing(tmp_path: Path):
+    """Ajani NULL olan satir sahibinindir: 'kokpit degil' filtresi onu dusurmemeli."""
+    con = wh.connect(tmp_path / "k.duckdb")
+    con.execute("INSERT INTO fact_runs (run_id, ts, task, status) "
+                "VALUES ('ajansiz', now(), 'x', 'ok')")
+    (satir,) = rp.runs_overview(con, 30)
+    assert satir["runs"] == 1 and satir["ok"] == 1 and satir["self_runs"] == 0
     con.close()
 
 

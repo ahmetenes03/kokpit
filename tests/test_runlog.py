@@ -83,7 +83,42 @@ def test_summarize_rates_and_costs(tmp_path: Path):
 
 def test_summarize_empty():
     s = rl.summarize([])
-    assert s["runs"] == 0 and s["success_rate"] is None
+    assert s["runs"] == 0 and s["success_rate"] is None and s["self_runs"] == 0
+
+
+def test_summarize_excludes_kokpits_own_runs_by_default():
+    """Regresyon: zamanlanmis yutumlar sahibinin gercek kosularinin oranlarini yutuyordu.
+
+    2 gercek kosu (1 ok) + 24 basarili kendi kaydi: eskiden success_rate 0.5 -> 0.962.
+    """
+    gercek = [{"status": "ok", "agent": "n8n", "cost_usd": 0.25, "intervention": True},
+              {"status": "fail", "agent": "", "tokens_in": 10}]
+    kendi = [{"status": "ok", "agent": rl.SELF_AGENT, "task": "kokpit ingest"}] * 24
+    rows = gercek + kendi
+
+    s = rl.summarize(rows)
+    assert s["runs"] == 2 and s["ok"] == 1
+    assert s["success_rate"] == 0.5 and s["intervention_rate"] == 0.5
+    assert s["total_cost_usd"] == 0.25 and s["tokens_in"] == 10
+    assert s["self_runs"] == 24                      # gizlenen sayilir, gorunmez degil
+    assert rl.summarize(gercek) == s | {"self_runs": 0}  # kendi kayitlari hicbir seye dokunmadi
+
+
+def test_summarize_include_self_restores_the_raw_file():
+    kendi = [{"status": "ok", "agent": rl.SELF_AGENT, "duration_ms": 12}] * 24
+    rows = [{"status": "ok", "agent": "n8n"}, {"status": "fail", "agent": "n8n"}] + kendi
+    s = rl.summarize(rows, include_self=True)
+    assert s["runs"] == 26 and s["ok"] == 25
+    assert s["success_rate"] == round(25 / 26, 3) == 0.962
+    assert s["self_runs"] == 24
+
+
+def test_is_self_run_matches_only_the_kokpit_agent():
+    """Ajan alani kaymissa (liste, None, benzer isim) kayit sahibinindir, kokpit'in degil."""
+    assert rl.is_self_run({"agent": rl.SELF_AGENT})
+    assert not any(rl.is_self_run(r) for r in
+                   [{}, {"agent": ""}, {"agent": None}, {"agent": "kokpit-cli"},
+                    {"agent": "Kokpit"}, {"agent": ["kokpit"]}, {"task": "kokpit ingest"}])
 
 
 def test_summarize_survives_drifted_token_types():

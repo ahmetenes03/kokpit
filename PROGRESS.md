@@ -41,3 +41,9 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - B1: demo_data.py (deterministik, .claude-koruması) + 15 test. B2: dogfood self-log + 5 test. 154 yeşil.
 - Fable uçtan uca: demo→ingest(192 event)→rapor→self-log zinciri doğrulandı.
 - B3: gece raporu yazıldı, zip hazırlanıyor. Gece vardiyası tamamlandı — kullanıcı dönene kadar döngü durduruluyor.
+
+## 06:5x UTC+3 — Dilim 7 — B1+B2'nin taze incelemesi + düzeltmeler (kullanıcı uyarısı üzerine devam)
+- KRİTİK yakalandı: gece raporundaki kabul adımları KOKPIT_HOME'suz demo ingest'le gerçek ambarı zehirleyecekti → docs düzeltildi + KOKPIT-DEMO.txt marker + ingest uyarısı.
+- HIGH: self-log metrikleri çarpıtıyordu → agent='kokpit' varsayılan dışlanır (self_runs ayrı), --include-self/KOKPIT_SELF_LOG=0.
+- HIGH: gece yarısı saat-penceresi flake'i düzeltildi. +MEDIUM/LOW: --force, overflow, --meta dup, test sertleştirme.
+- 197 test yeşil; 20/20 mutasyon yakalandı. Fable bağımsız probe: marker uyarısı + self-log ayrımı çalışıyor.

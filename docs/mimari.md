@@ -78,6 +78,25 @@ yazılmış `KOKPIT_CLAUDE_DIR`) hiçbir şey silmez — yanlış bir yol ambar�
 ama raporlar olayları `event_id` başına tek satıra indiren bir görünümden okur
 (`reports._EVENTS`), yani kopyalanmış bir klasör faturayı ikiye katlamaz.
 
+**Kokpit kendi kayıtlarını sayılara katmaz.** Her yutum runlog'a bir satır yazar
+(`agent=kokpit`) ve o satır bir sonraki yutumda `fact_runs`'a girer. Bu kayıtlar sahibinin
+otomasyonlarıyla aynı dosyada durur ama aynı ölçüye girmez: gecede 24 kez çalışan ve hep
+başarılı olan bir zamanlanmış yutum, iki gerçek koşunun başarı oranını 0.5'ten 0.96'ya
+taşır — ölçtüğün şey artık senin işin değil, kokpit'in kendisidir. Bu yüzden
+`runlog.summarize`, `reports.runs_overview` ve `kokpit runs` bu satırları varsayılan olarak
+dışarıda bırakır. Sessizce değil: her üç yüzey de `self_runs` sayısını söyler ve
+`--include-self` ham hâli geri getirir. Kaydı hiç yazmamak için `--no-self-log` ya da
+kalıcı olarak `KOKPIT_SELF_LOG=0`.
+
+**Demo verisi gerçek ambarı kirletmemeli.** `scripts/demo_data.py` ürettiği ağacın köküne
+`KOKPIT-DEMO.txt` bırakır; `kokpit ingest` kökte ya da üst klasörlerinden birinde bu
+işareti görürse stderr'e uyarır (`KOKPIT_ALLOW_DEMO=1` susturur). Sebep asimetrik bir
+tehlike: yalnızca `KOKPIT_CLAUDE_DIR` ayarlanıp `KOKPIT_HOME` unutulursa sahte olaylar
+gerçek ambara yazılır ve **budama onları temizlemez** — budama tarama köküne göre çalışır,
+gerçek veriye dönüldüğünde demo satırlarının kökü artık taranmıyordur. Üreteç tarafında da
+üç kapı var: `.claude` içeren yol, `KOKPIT_CLAUDE_DIR`'in altı ve içinde `*.jsonl` bulunan
+bir klasör (`--force` olmadan) reddedilir.
+
 **Toplu INSERT.** Olaylar tek tek değil, 500'lük çok-satırlı `VALUES` deyimleriyle
 yüklenir: `executemany` satır başına bir tur atıyordu (~1.2k satır/s), bu biçim ~5k
 satır/s veriyor. Bağımlılık yok, parametre bağlama aynı; sadece deyim sayısı azaldı.
@@ -111,7 +130,7 @@ fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
 
 ## Test stratejisi
 
-- Kaynak modül başına bir test modülü; toplam 134 test (`python -m pytest -q`).
+- Kaynak modül başına bir test modülü; toplam 197 test (`python -m pytest -q`).
 - Fikstürler `tests/fixtures/claude_projects/` altında **sentetiktir** — depoda asla gerçek
   kullanıcı verisi bulunmaz. Kasten düşmancadır: yarım kesilmiş JSON satırı, nesne olmayan
   geçerli JSON, metin `costUSD`, `usage: null`, boş `usage`, uuid'siz girdi, naive ve

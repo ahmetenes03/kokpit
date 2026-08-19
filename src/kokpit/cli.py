@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -13,7 +14,7 @@ import duckdb
 from . import reports as rp
 from . import runlog as rl
 from . import warehouse as wh
-from .paths import claude_projects_dir, db_path, runlog_path
+from .paths import claude_projects_dir, db_path, demo_marker, runlog_path
 from .pricing import PRICES_AS_OF
 
 
@@ -41,13 +42,17 @@ def _cmd_log(args: argparse.Namespace) -> int:
 def _cmd_runs(args: argparse.Namespace) -> int:
     since = rl.parse_since(args.since) if args.since else None
     rows, skipped = rl.read_runs(runlog_path(), since=since)
+    self_runs = sum(1 for r in rows if rl.is_self_run(r))
+    if not args.include_self:  # kokpit's own ingests would bury the owner's runs
+        rows = [r for r in rows if not rl.is_self_run(r)]
     rows = rows[::-1]  # newest first
     if args.json:
-        print(json.dumps({"runs": rows, "skipped_malformed": skipped},
+        print(json.dumps({"runs": rows, "self_runs": self_runs, "skipped_malformed": skipped},
                          ensure_ascii=True, indent=2))
         return 0
     if not rows:
         print("(no runs)" + (f"  [skipped malformed: {skipped}]" if skipped else ""))
+        _hidden_self_line(self_runs, args.include_self)
         return 0
     for r in rows:
         cost = rl.as_cost(r.get("cost_usd"))
@@ -57,13 +62,21 @@ def _cmd_runs(args: argparse.Namespace) -> int:
               f"{_text(r.get('agent')) or '-':12.12}  {_text(r.get('task'))[:60]}{flag}")
     if skipped:
         print(f"[skipped malformed lines: {skipped}]", file=sys.stderr)
+    _hidden_self_line(self_runs, args.include_self)
     return 0
+
+
+def _hidden_self_line(self_runs: int, include_self: bool) -> None:
+    """Say how many of kokpit's own rows the listing left out: hidden, never invisible."""
+    if self_runs and not include_self:
+        print(f"[kokpit's own runs hidden: {self_runs} (--include-self shows them)]",
+              file=sys.stderr)
 
 
 def _cmd_summary(args: argparse.Namespace) -> int:
     since = rl.parse_since(args.since) if args.since else None
     rows, skipped = rl.read_runs(runlog_path(), since=since)
-    s = rl.summarize(rows)
+    s = rl.summarize(rows, include_self=args.include_self)
     s["skipped_malformed"] = skipped
     if args.json:
         print(json.dumps(s, ensure_ascii=True, indent=2))
@@ -75,6 +88,7 @@ def _cmd_summary(args: argparse.Namespace) -> int:
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
     root = Path(args.claude_dir) if args.claude_dir else claude_projects_dir()
+    _warn_about_demo_data(root)
     db = db_path()
     started = time.perf_counter()
     con = wh.connect(db)
@@ -86,9 +100,11 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     elapsed_ms = round((time.perf_counter() - started) * 1000)
     for path in claude["failed_files"]:  # stderr: the summary says how many, this says which
         print(f"yüklenemedi: {_sanitize(path)}", file=sys.stderr)
-    if not args.no_self_log:
-        _self_log(claude, elapsed_ms)
-    summary = {"db": str(db), "claude_dir": str(root), "runlog": runs, "claude": claude}
+    self_logged = False
+    if not (args.no_self_log or _env_off("KOKPIT_SELF_LOG")):
+        self_logged = _self_log(claude, runs, elapsed_ms)
+    summary = {"db": str(db), "claude_dir": str(root), "runlog": runs, "claude": claude,
+               "self_logged": self_logged}
     if args.json:
         print(json.dumps(summary, ensure_ascii=True, indent=2))
         return 0
@@ -106,27 +122,67 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
-def _self_log(claude: dict[str, Any], duration_ms: int) -> None:
+def _self_log(claude: dict[str, Any], runs: dict[str, int], duration_ms: int) -> bool:
     """Kokpit logs its own ingest into its own runlog — the cockpit measures itself too.
 
     Written *after* the runlog was loaded into the warehouse, so this record reaches
     ``fact_runs`` on the *next* ingest instead of during this one: dogfooding, not
     recursion. Status follows the load: a file the database refused is ``partial``, since
-    the ingest did happen and its numbers are already on stdout. That is also why a runlog
-    that cannot be written is a warning and not a failure — losing kokpit's note about the
-    run must not turn a successful ingest into a red one.
+    the ingest did happen and its numbers are already on stdout. Parse errors do *not*
+    make it partial — a half-written last line is normal drift in the source, not a
+    failure of this run — but they are in ``meta`` next to the runlog's own skipped lines,
+    so a record never claims a cleaner run than it had. Returns whether it was written:
+    a runlog that cannot be written is a warning and not a failure, since losing kokpit's
+    note about the run must not turn a successful ingest into a red one.
     """
     record = rl.RunRecord(
         task="kokpit ingest",
-        agent="kokpit",
+        agent=rl.SELF_AGENT,
         status="partial" if claude["files_failed"] else "ok",
         duration_ms=duration_ms,
-        meta={key: claude[key] for key in ("files_loaded", "events_loaded", "files_failed")},
+        meta={**{key: claude[key] for key in
+                 ("files_loaded", "events_loaded", "files_failed", "parse_errors")},
+              "runlog_skipped_malformed": runs["skipped_malformed"]},
     )
     try:
         rl.append_run(runlog_path(), record)
     except OSError as e:
         print(f"kendi koşu kaydı yazılamadı: {e}", file=sys.stderr)
+        return False
+    return True
+
+
+def _warn_about_demo_data(root: Path) -> None:
+    """Loud stderr warning when the tree about to be ingested is one ``demo_data.py`` wrote.
+
+    Demo events in the real warehouse are hard to get rid of: pruning is scoped to the
+    scan root, so once ``KOKPIT_CLAUDE_DIR`` points back at the real sessions the fake
+    rows simply stay. The generator leaves a marker file at the tree root; finding one
+    while ``KOKPIT_HOME`` was probably never moved is exactly the moment to say so.
+    ``KOKPIT_ALLOW_DEMO=1`` silences it for a deliberately demo-only home.
+    """
+    marker = demo_marker(root)
+    if marker is None or _env_on("KOKPIT_ALLOW_DEMO"):
+        return
+    print("UYARI: demo verisi gerçek ambara yükleniyor olabilir — KOKPIT_HOME ayrı mı? "
+          f"(demo işareti: {_sanitize(str(marker))}; bilerek yapıyorsan KOKPIT_ALLOW_DEMO=1)",
+          file=sys.stderr)
+
+
+# Two environment switches, read here and not in ``paths``: they change what the CLI
+# *does*, not where anything lives. Unset or empty always means "keep the default".
+_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+_ON_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _env_off(name: str) -> bool:
+    """KOKPIT_SELF_LOG=0 — a persistent ``--no-self-log`` for scheduled ingests."""
+    return os.environ.get(name, "").strip().lower() in _OFF_VALUES
+
+
+def _env_on(name: str) -> bool:
+    """KOKPIT_ALLOW_DEMO=1 — "yes, this home is for demo data", warning understood."""
+    return os.environ.get(name, "").strip().lower() in _ON_VALUES
 
 
 def _loading_line(source_file: str, events: int) -> None:
@@ -136,9 +192,10 @@ def _loading_line(source_file: str, events: int) -> None:
 
 def _cmd_report(args: argparse.Namespace) -> int:
     days = args.days if args.days is not None else _REPORT_DEFAULT_DAYS[args.what]
+    extra = {"include_self": args.include_self} if args.what in _SELF_AWARE_REPORTS else {}
     con = wh.connect(db_path())
     try:
-        rows = _REPORTS[args.what](con, days)
+        rows = _REPORTS[args.what](con, days, **extra)
     finally:
         con.close()
     if args.json:
@@ -175,6 +232,8 @@ _REPORTS = {
     "runs": rp.runs_overview,
 }
 _REPORT_DEFAULT_DAYS = {"daily": 14, "models": 30, "projects": 30, "runs": 30}
+# Only the runlog report knows about kokpit's own records; the others read Claude events.
+_SELF_AWARE_REPORTS = frozenset({"runs"})
 
 
 def _print_table(rows: list[dict], columns: tuple[tuple[str, str], ...] | None) -> None:
@@ -229,14 +288,26 @@ def _text(value: Any) -> str:
 
 
 def _parse_meta(items: list[str] | None) -> dict[str, str]:
-    """``--meta KEY=VALUE`` pairs → RunRecord.meta. Values stay text; kokpit guesses no types."""
+    """``--meta KEY=VALUE`` pairs → RunRecord.meta. Values stay text; kokpit guesses no types.
+
+    The same key twice is an error, not last-wins: silently keeping one of two values the
+    caller asked to record is how a run gets logged with the wrong number in it.
+    """
     meta: dict[str, str] = {}
     for item in items or []:
         key, sep, value = item.partition("=")
-        if not sep or not key.strip():
+        key = key.strip()
+        if not sep or not key:
             raise ValueError(f"--meta expects KEY=VALUE, got {item!r}")
-        meta[key.strip()] = value
+        if key in meta:
+            raise ValueError(f"--meta key given twice: {key!r} (one value per key)")
+        meta[key] = value
     return meta
+
+
+def _add_include_self(parser: argparse.ArgumentParser, help_text: str) -> None:
+    """Every surface that reads the runlog hides kokpit's own rows behind the same flag."""
+    parser.add_argument("--include-self", action="store_true", help=help_text)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -262,11 +333,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     rn = sub.add_parser("runs", help="list runs, newest first")
     rn.add_argument("--since", default=None, help="e.g. 7d, 24h, 90m")
+    _add_include_self(rn, "also list kokpit's own ingest records (hidden by default)")
     rn.add_argument("--json", action="store_true")
     rn.set_defaults(func=_cmd_runs)
 
     sm = sub.add_parser("summary", help="aggregate stats over runs")
     sm.add_argument("--since", default=None)
+    _add_include_self(sm, "count kokpit's own ingest records too (excluded by default)")
     sm.add_argument("--json", action="store_true")
     sm.set_defaults(func=_cmd_summary)
 
@@ -274,7 +347,8 @@ def build_parser() -> argparse.ArgumentParser:
     ig.add_argument("--claude-dir", default=None,
                     help="session root (default: KOKPIT_CLAUDE_DIR or ~/.claude/projects)")
     ig.add_argument("--no-self-log", action="store_true",
-                    help="do not append this ingest to kokpit's own runlog")
+                    help="do not append this ingest to kokpit's own runlog "
+                         "(KOKPIT_SELF_LOG=0 makes it permanent)")
     ig.add_argument("--json", action="store_true")
     ig.set_defaults(func=_cmd_ingest)
 
@@ -282,6 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     rp_.add_argument("what", choices=sorted(_REPORTS))
     rp_.add_argument("--days", type=int, default=None,
                      help="window in whole UTC days, today included (daily: 14, others: 30)")
+    _add_include_self(rp_, "count kokpit's own ingest records too (`report runs` only)")
     rp_.add_argument("--json", action="store_true")
     rp_.set_defaults(func=_cmd_report)
 

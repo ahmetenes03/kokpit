@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from kokpit import cli
+from kokpit import paths
 from kokpit import runlog as rl
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude_projects"
@@ -261,6 +262,22 @@ def test_meta_without_a_value_is_rejected(tmp_path: Path, monkeypatch, capsys):
     assert not (home / "runlog.jsonl").exists()  # yarim kayit yazilmaz
 
 
+def test_repeated_meta_key_is_rejected(tmp_path: Path, monkeypatch, capsys):
+    """Sessiz 'son yazan kazanir' tuzaktir: iki degerden birini kaybetmek yerine hata verir."""
+    home = _env(tmp_path, monkeypatch)
+    assert cli.main(["log", "--task", "t", "--meta", "kaynak=n8n", "--meta", "kaynak=hermes"]) == 2
+    assert "--meta key given twice: 'kaynak'" in capsys.readouterr().err
+    assert not (home / "runlog.jsonl").exists()
+
+
+def test_meta_keys_are_stripped_values_are_not():
+    """Anahtar bosluklardan arindirilir; deger metindir ve aynen saklanir."""
+    assert cli._parse_meta([" k =v ", "\tikinci\t=  bosluklu  "]) == {
+        "k": "v ", "ikinci": "  bosluklu  "}
+    with pytest.raises(ValueError, match="expects KEY=VALUE"):
+        cli._parse_meta(["   =deger"])  # yalnizca bosluktan olusan anahtar da yoktur
+
+
 def test_log_without_meta_keeps_an_empty_dict(tmp_path: Path, monkeypatch, capsys):
     home = _env(tmp_path, monkeypatch)
     assert cli.main(["log", "--task", "t"]) == 0
@@ -303,14 +320,39 @@ def test_commands_are_quiet_on_an_empty_home(tmp_path: Path, monkeypatch, capsys
 def test_ingest_logs_itself_into_the_runlog(tmp_path: Path, monkeypatch, capsys):
     home = _env(tmp_path, monkeypatch)
     assert cli.main(["ingest", "--json"]) == 0
-    ozet = json.loads(capsys.readouterr().out)["claude"]
+    tam = json.loads(capsys.readouterr().out)
+    ozet = tam["claude"]
+    assert tam["self_logged"] is True  # ozet, kaydin yazilip yazilmadigini da soyler
 
     (kayit,) = _runlog_lines(home)  # tam olarak bir kayit: kendi kaydi kendini tetiklemiyor
     assert kayit["task"] == "kokpit ingest" and kayit["agent"] == "kokpit"
     assert kayit["status"] == "ok" and kayit["error"] == ""
-    assert kayit["meta"] == {a: ozet[a] for a in ("files_loaded", "events_loaded", "files_failed")}
-    assert isinstance(kayit["duration_ms"], int) and kayit["duration_ms"] >= 0
+    assert kayit["meta"] == {
+        **{a: ozet[a] for a in ("files_loaded", "events_loaded", "files_failed", "parse_errors")},
+        "runlog_skipped_malformed": tam["runlog"]["skipped_malformed"],
+    }
+    assert kayit["meta"]["parse_errors"] == 2  # fiksturlerdeki kasitli bozuk satirlar
     assert kayit["cost_usd"] is None  # kokpit'in kendi token maliyeti yok, sifir uydurulmaz
+
+
+def test_self_record_measures_the_run_and_is_not_an_intervention(tmp_path: Path,
+                                                                 monkeypatch, capsys):
+    """Sure gercekten olculur (sabit sifir degil) ve yutum bir 'elle mudahale' degildir."""
+    class SahteSaat:  # her cagri 0.25 s ilerler: olcum belirlenimci ve sifirdan buyuk
+        def __init__(self) -> None:
+            self.an = 100.0
+
+        def perf_counter(self) -> float:
+            self.an += 0.25
+            return self.an
+
+    home = _env(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "time", SahteSaat())
+    assert cli.main(["ingest"]) == 0
+    capsys.readouterr()
+    (kayit,) = _runlog_lines(home)
+    assert kayit["duration_ms"] >= 250  # en az iki tik: baslangic ve bitis
+    assert kayit["intervention"] is False
 
 
 def test_a_rejected_file_makes_the_self_record_partial(tmp_path: Path, monkeypatch, capsys):
@@ -332,6 +374,9 @@ def test_no_self_log_leaves_the_runlog_untouched(tmp_path: Path, monkeypatch, ca
     assert "files seen" in capsys.readouterr().out  # yutum yine calisti
     assert not (home / "runlog.jsonl").exists()
 
+    assert cli.main(["ingest", "--no-self-log", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["self_logged"] is False
+
 
 def test_self_record_shows_up_in_runs_and_in_the_next_ingest(tmp_path: Path, monkeypatch, capsys):
     """Kayit bu turda degil, bir sonraki yutumda ambara girer: dogfooding, ozyineleme degil."""
@@ -339,15 +384,90 @@ def test_self_record_shows_up_in_runs_and_in_the_next_ingest(tmp_path: Path, mon
     assert cli.main(["ingest"]) == 0
     capsys.readouterr()
 
-    assert cli.main(["runs"]) == 0
+    assert cli.main(["runs", "--include-self"]) == 0
     (satir,) = capsys.readouterr().out.splitlines()
     assert "kokpit ingest" in satir and "kokpit " in satir
 
     assert cli.main(["ingest", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["runlog"]["rows_loaded"] == 1  # ilk turun kaydi
-    assert cli.main(["report", "runs", "--json"]) == 0
+    assert cli.main(["report", "runs", "--json", "--include-self"]) == 0
     (ozet,) = json.loads(capsys.readouterr().out)["rows"]
     assert ozet["runs"] == 1 and ozet["ok"] == 1 and ozet["runs_with_cost"] == 0
+
+
+# --- kendi kayitlari sahibin sayilarini bozmaz --------------------------------
+
+def _kendi_ve_gercek(home: Path, kendi: int = 24) -> None:
+    """2 gercek kosu (1'i basarisiz) + N basarili kokpit kaydi: klasik gece senaryosu."""
+    p = home / "runlog.jsonl"
+    rl.append_run(p, rl.RunRecord(task="gece raporu", agent="n8n", status="ok", cost_usd=0.25))
+    rl.append_run(p, rl.RunRecord(task="deneme", agent="n8n", status="fail", intervention=True))
+    for _ in range(kendi):
+        rl.append_run(p, rl.RunRecord(task="kokpit ingest", agent=rl.SELF_AGENT, status="ok"))
+
+
+def test_runs_hides_kokpits_own_records_but_says_how_many(tmp_path: Path, monkeypatch, capsys):
+    home = _env(tmp_path, monkeypatch)
+    _kendi_ve_gercek(home)
+
+    assert cli.main(["runs"]) == 0
+    yakalanan = capsys.readouterr()
+    assert len(yakalanan.out.splitlines()) == 2                    # yalnizca gercek kosular
+    assert "kokpit ingest" not in yakalanan.out
+    assert "[kokpit's own runs hidden: 24" in yakalanan.err        # gizli, gorunmez degil
+
+    assert cli.main(["runs", "--include-self"]) == 0
+    yakalanan = capsys.readouterr()
+    assert len(yakalanan.out.splitlines()) == 26 and yakalanan.err == ""
+
+    assert cli.main(["runs", "--json"]) == 0
+    veri = json.loads(capsys.readouterr().out)
+    assert len(veri["runs"]) == 2 and veri["self_runs"] == 24
+
+
+def test_summary_rates_ignore_kokpits_own_records(tmp_path: Path, monkeypatch, capsys):
+    """Regresyon: 24 zamanlanmis yutum basari oranini 0.5'ten 0.962'ye tasiyordu."""
+    home = _env(tmp_path, monkeypatch)
+    _kendi_ve_gercek(home)
+
+    assert cli.main(["summary"]) == 0
+    ozet = dict(s.split(maxsplit=1) for s in capsys.readouterr().out.splitlines())
+    assert ozet["runs"] == "2" and ozet["success_rate"] == "0.5"
+    assert ozet["intervention_rate"] == "0.5" and ozet["total_cost_usd"] == "0.25"
+    assert ozet["self_runs"] == "24"                               # ozette de gorunur
+
+    assert cli.main(["summary", "--include-self"]) == 0
+    hepsi = dict(s.split(maxsplit=1) for s in capsys.readouterr().out.splitlines())
+    assert hepsi["runs"] == "26" and hepsi["success_rate"] == "0.962"
+
+
+def test_report_runs_ignores_kokpits_own_records(tmp_path: Path, monkeypatch, capsys):
+    home = _env(tmp_path, monkeypatch)
+    _kendi_ve_gercek(home)
+    assert cli.main(["ingest", "--no-self-log"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["report", "runs", "--json"]) == 0
+    (satir,) = json.loads(capsys.readouterr().out)["rows"]
+    assert satir["runs"] == 2 and satir["success_rate"] == 0.5 and satir["self_runs"] == 24
+
+    assert cli.main(["report", "runs", "--json", "--include-self"]) == 0
+    (hepsi,) = json.loads(capsys.readouterr().out)["rows"]
+    assert hepsi["runs"] == 26 and hepsi["success_rate"] == 0.962
+
+
+def test_self_log_can_be_turned_off_by_the_environment(tmp_path: Path, monkeypatch, capsys):
+    """KOKPIT_SELF_LOG=0 kalici bir --no-self-log: zamanlanmis yutumlar kaydi doldurmasin."""
+    home = _env(tmp_path, monkeypatch)
+    monkeypatch.setenv("KOKPIT_SELF_LOG", "0")
+    assert cli.main(["ingest", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["self_logged"] is False
+    assert not (home / "runlog.jsonl").exists()
+
+    monkeypatch.setenv("KOKPIT_SELF_LOG", "1")  # baska deger varsayilani degistirmez
+    assert cli.main(["ingest", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["self_logged"] is True
+    assert len(_runlog_lines(home)) == 1
 
 
 def test_a_runlog_that_cannot_be_written_does_not_break_ingest(tmp_path: Path, monkeypatch, capsys):
@@ -363,3 +483,48 @@ def test_a_runlog_that_cannot_be_written_does_not_break_ingest(tmp_path: Path, m
     assert "8 events" in yakalanan.out  # yutum ozeti eksiksiz yazildi
     assert "kendi koşu kaydı yazılamadı: disk dolu" in yakalanan.err
     assert not (home / "runlog.jsonl").exists()
+
+    assert cli.main(["ingest", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["self_logged"] is False  # ozet de dogruyu soyler
+
+
+# --- demo verisi gercek ambara girmesin ---------------------------------------
+
+def _demo_agaci(tmp_path: Path) -> Path:
+    """demo_data.py'nin yazdigi gibi bir agac: kok dizinde isaret dosyasi + bir oturum."""
+    kok = tmp_path / "demo" / "projects"
+    (kok / "-c-projeler-ornek-web-app").mkdir(parents=True)
+    (kok / paths.DEMO_MARKER_NAME).write_text("sahte veri", encoding="utf-8")
+    (kok / "-c-projeler-ornek-web-app" / "oturum-aaaa1111.jsonl").write_text(
+        '{"uuid":"d-1","timestamp":"2026-08-17T09:00:00.000Z","message":{"role":"assistant",'
+        '"model":"claude-opus-5","usage":{"input_tokens":5}}}\n', encoding="utf-8")
+    return kok
+
+
+def test_ingesting_a_demo_tree_warns_loudly(tmp_path: Path, monkeypatch, capsys):
+    """Regresyon: demo olaylari gercek ambara girip bir daha temizlenmiyordu (budama kok bazli)."""
+    kok = _demo_agaci(tmp_path)
+    _env(tmp_path, monkeypatch, root=kok)
+    assert cli.main(["ingest"]) == 0  # uyari yutumu durdurmaz, sadece soyler
+    hata = capsys.readouterr().err
+    assert "demo verisi gerçek ambara yükleniyor olabilir" in hata
+    assert "KOKPIT_HOME" in hata and paths.DEMO_MARKER_NAME in hata
+
+    # isaret ust klasorde de bulunur: kok, demo agacinin altinda kaldigi surece uyari surer
+    _env(tmp_path, monkeypatch, root=kok / "-c-projeler-ornek-web-app")
+    assert cli.main(["ingest"]) == 0
+    assert "demo verisi" in capsys.readouterr().err
+
+
+def test_demo_warning_can_be_acknowledged_and_is_absent_for_real_trees(
+        tmp_path: Path, monkeypatch, capsys):
+    kok = _demo_agaci(tmp_path)
+    _env(tmp_path, monkeypatch, root=kok)
+    monkeypatch.setenv("KOKPIT_ALLOW_DEMO", "1")
+    assert cli.main(["ingest"]) == 0
+    assert "demo verisi" not in capsys.readouterr().err
+
+    monkeypatch.delenv("KOKPIT_ALLOW_DEMO")
+    _env(tmp_path, monkeypatch)  # isaretsiz (gercek) agac: hic uyari yok
+    assert cli.main(["ingest"]) == 0
+    assert "demo verisi" not in capsys.readouterr().err
