@@ -13,7 +13,7 @@
   },
   "M3_warehouse_incremental": {
     "desc": "DuckDB load is incremental and idempotent per file",
-    "status": "failing"
+    "status": "passing"
   },
   "M4_reports": {
     "desc": "daily/models/projects reports correct on fixtures, --json works",

@@ -36,7 +36,8 @@ def test_empty_task_rejected():
 def test_malformed_lines_skipped_not_fatal(tmp_path: Path):
     p = tmp_path / "runlog.jsonl"
     rl.append_run(p, _rec())
-    p.open("a", encoding="utf-8").write("{bozuk json\n\n{\"ts\": 42}\n")
+    with p.open("a", encoding="utf-8") as f:
+        f.write("{bozuk json\n\n{\"ts\": 42}\n")
     rl.append_run(p, _rec())
     rows, skipped = rl.read_runs(p)
     assert len(rows) == 2

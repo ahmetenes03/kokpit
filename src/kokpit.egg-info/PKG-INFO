@@ -1,8 +1,0 @@
-Metadata-Version: 2.4
-Name: kokpit
-Version: 0.1.0
-Summary: Personal agentic engineering cockpit: unified run logs, token costs, reports
-Requires-Python: >=3.10
-Requires-Dist: duckdb>=1.0
-Provides-Extra: dev
-Requires-Dist: pytest>=8; extra == "dev"

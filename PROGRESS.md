@@ -16,3 +16,9 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - 3 sentetik fikstür dosyası + 29 test; toplam 37 test yeşil (bağımsız doğrulandı).
 - Karar notu: costUSD yalnız gerçek sayı kabul (tahmini-vs-kayıtlı maliyet dürüstlüğü için).
 - Sıradaki: M3 DuckDB ambarı (Opus'a devredilecek, watermark + idempotent yükleme).
+
+## 00:3x UTC — Dilim 3 (M3) — Opus uyguladı, Fable doğruladı+hijyen
+- warehouse.py: EVENT_FIELDS'ten türetilen şema (drift imkansız), TRY_CAST ts, dosya-başına atomik yükleme, watermark.
+- 20 yeni test (mutasyon-kontrollü: 6 tohum hata, 6'sı yakalandı); toplam 57 yeşil.
+- Fable hijyen: .gitignore eklendi, pyc'ler repo dışına, test kaynak sızıntısı düzeltildi (-W error temiz).
+- M4 için kritik not: TIMESTAMPTZ'yi Python'a materialize etme (pytz tuzağı) → raporlar strftime/::VARCHAR kullanacak.
