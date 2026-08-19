@@ -1,4 +1,4 @@
-"""Kokpit CLI. Subcommands: log, runs, summary (M1); ingest, report (M2-M4); export (M5)."""
+"""Kokpit CLI. Subcommands: log, runs, summary (M1); ingest, report (M2-M4); export, vacuum (v0.3)."""
 from __future__ import annotations
 
 import argparse
@@ -87,12 +87,29 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     return 0
 
 
+def _connect() -> "duckdb.DuckDBPyConnection":
+    """Warehouse connection with the migration notice wired to stderr.
+
+    Every command connects through here, because whichever command touches an old
+    warehouse *first* performs the migration — and a silent one would leave the owner
+    reading NULL-filled columns without knowing a re-ingest fills them.
+    """
+    return wh.connect(db_path(), on_migrate=_migration_line)
+
+
+def _migration_line(migration: dict[str, Any]) -> None:
+    line = "şema göçü: eklendi: " + ", ".join(migration["added"])
+    if migration["watermarks_reset"]:
+        line += " — watermark sıfırlandı, sonraki `kokpit ingest` tüm dosyaları yeniden okur"
+    print(line, file=sys.stderr)
+
+
 def _cmd_ingest(args: argparse.Namespace) -> int:
     root = Path(args.claude_dir) if args.claude_dir else claude_projects_dir()
     _warn_about_demo_data(root)
     db = db_path()
     started = time.perf_counter()
-    con = wh.connect(db)
+    con = _connect()
     try:
         runs = wh.ingest_runlog(con, runlog_path())
         claude = wh.ingest_claude(con, root, on_file=_loading_line)
@@ -194,7 +211,7 @@ def _loading_line(source_file: str, events: int) -> None:
 def _cmd_report(args: argparse.Namespace) -> int:
     days = args.days if args.days is not None else _REPORT_DEFAULT_DAYS[args.what]
     extra = {"include_self": args.include_self} if args.what in _SELF_AWARE_REPORTS else {}
-    con = wh.connect(db_path())
+    con = _connect()
     try:
         rows = _REPORTS[args.what](con, days, **extra)
     finally:
@@ -280,7 +297,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
     refreshing every minute would otherwise write a runlog record every minute and bury
     the owner's real runs under them.
     """
-    con = wh.connect(db_path())
+    con = _connect()
     try:
         document = rp.export_document(con, args.days)
     finally:
@@ -333,6 +350,33 @@ def _dump_json(document: dict[str, Any], stream: TextIO, pretty: bool) -> None:
     else:
         json.dump(document, stream, ensure_ascii=True, separators=(",", ":"))
     stream.write("\n")  # text files end with a newline; JSON parsers ignore trailing space
+
+
+def _cmd_vacuum(args: argparse.Namespace) -> int:
+    """Sweep the warehouse for rows whose session files are gone from disk.
+
+    ``ingest`` prunes only under its *current* scan root; this reaches rows loaded from
+    roots that are no longer scanned (a deleted demo tree, a moved ``KOKPIT_CLAUDE_DIR``).
+    Not self-logged on purpose: maintenance of the warehouse is not a run of the owner's.
+    """
+    db = db_path()
+    con = _connect()
+    try:
+        result = wh.vacuum(con, dry_run=args.dry_run)
+    finally:
+        con.close()
+    if args.json:
+        print(json.dumps({"db": str(db), **result}, ensure_ascii=True, indent=2))
+        return 0
+    for path in result["missing_files"]:  # stderr: the summary counts, these lines name
+        print(f"{'silinecek' if args.dry_run else 'silindi'}: {_sanitize(path)}",
+              file=sys.stderr)
+    print(f"db        {db}")
+    print(f"          {result['files_known']} files known, "
+          f"{result['files_missing']} missing from disk")
+    print(f"          {'would prune' if args.dry_run else 'pruned'}: "
+          f"{result['events_pruned']} events, {result['watermarks_pruned']} watermarks")
+    return 0
 
 
 # Control characters are stripped from every text cell: a project or task name is data, and
@@ -433,6 +477,11 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--pretty", action="store_true",
                     help="indent the JSON for reading (default: compact, single line)")
     ex.set_defaults(func=_cmd_export)
+
+    va = sub.add_parser("vacuum", help="prune rows whose session files are gone from disk")
+    va.add_argument("--dry-run", action="store_true", help="report only, delete nothing")
+    va.add_argument("--json", action="store_true")
+    va.set_defaults(func=_cmd_vacuum)
 
     return p
 

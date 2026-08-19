@@ -550,3 +550,144 @@ def test_runlog_and_claude_loads_do_not_disturb_each_other(tmp_path: Path):
     assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events
     assert _scalar(con, "SELECT count(*) FROM fact_runs") == 1
     con.close()
+
+
+# --- sema gocu ----------------------------------------------------------------
+
+def _eskit(db: Path, sql: str) -> None:
+    """Ambari 'eski surumden kalma' hale getir: ham baglantiyla verilen DDL uygulanir."""
+    con = duckdb.connect(str(db))
+    con.execute(sql)
+    con.close()
+
+
+def test_migration_adds_missing_event_column_and_resets_watermarks(tmp_path: Path):
+    db = tmp_path / "k.duckdb"
+    root = _copy_fixtures(tmp_path)
+    con = wh.connect(db)
+    wh.ingest_claude(con, root)
+    olaylar = _scalar(con, "SELECT count(*) FROM raw_claude_events")
+    con.close()
+    _eskit(db, "ALTER TABLE raw_claude_events DROP COLUMN cwd")  # sozlesmenin eski hali
+
+    gocler: list[dict] = []
+    con = wh.connect(db, on_migrate=gocler.append)
+    assert gocler == [{"added": ["raw_claude_events.cwd"], "watermarks_reset": True}]
+    assert "cwd" in _columns(con, "raw_claude_events")
+    assert _scalar(con, "SELECT count(*) FROM ingest_files") == 0  # tam yeniden okuma icin
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == olaylar  # veri durur
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events WHERE cwd IS NULL") == olaylar
+
+    ozet = wh.ingest_claude(con, root)  # sonraki yutum yeni sutunu doldurur
+    assert ozet["files_loaded"] == ozet["files_seen"]
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events WHERE cwd IS NOT NULL") > 0
+    con.close()
+
+
+def test_migration_on_fact_runs_keeps_watermarks(tmp_path: Path):
+    db = tmp_path / "k.duckdb"
+    con = wh.connect(db)
+    wh.ingest_claude(con, FIXTURES)
+    filigran = _scalar(con, "SELECT count(*) FROM ingest_files")
+    assert filigran > 0
+    con.close()
+    _eskit(db, "ALTER TABLE fact_runs DROP COLUMN error")
+
+    gocler: list[dict] = []
+    con = wh.connect(db, on_migrate=gocler.append)
+    assert gocler == [{"added": ["fact_runs.error"], "watermarks_reset": False}]
+    assert _scalar(con, "SELECT count(*) FROM ingest_files") == filigran  # olaylar okunmaz
+    con.close()
+
+
+def test_migration_rejects_type_drift_loudly(tmp_path: Path):
+    db = tmp_path / "k.duckdb"
+    wh.connect(db).close()
+    _eskit(db, "ALTER TABLE raw_claude_events DROP COLUMN ts")
+    _eskit(db, "ALTER TABLE raw_claude_events ADD COLUMN ts VARCHAR")
+
+    with pytest.raises(ValueError, match="raw_claude_events.ts"):
+        wh.connect(db)
+
+
+def test_migration_tolerates_extra_columns(tmp_path: Path):
+    """Sozlesmeden cikan (veya baska araclarin ekledigi) sutun goc sebebi degildir."""
+    db = tmp_path / "k.duckdb"
+    wh.connect(db).close()
+    _eskit(db, "ALTER TABLE raw_claude_events ADD COLUMN fazladan VARCHAR")
+
+    gocler: list[dict] = []
+    con = wh.connect(db, on_migrate=gocler.append)
+    assert gocler == []  # degisen bir sey yok: geri cagri hic duyulmaz
+    ozet = wh.ingest_claude(con, FIXTURES)  # adlandirilmis INSERT fazla sutunu dert etmez
+    assert ozet["files_loaded"] == ozet["files_seen"]
+    con.close()
+
+
+def test_fresh_db_never_calls_on_migrate(tmp_path: Path):
+    gocler: list[dict] = []
+    con = wh.connect(tmp_path / "k.duckdb", on_migrate=gocler.append)
+    con.close()
+    tekrar = wh.connect(tmp_path / "k.duckdb", on_migrate=gocler.append)
+    tekrar.close()
+    assert gocler == []
+
+
+# --- vacuum -------------------------------------------------------------------
+
+def test_vacuum_prunes_files_gone_from_disk(tmp_path: Path):
+    root = _copy_fixtures(tmp_path)
+    files, events, _ = _parser_totals(root)
+    silinecek = cs.scan_projects_dir(root)[0]
+    silinecek_olay = len(cs.iter_session_events(silinecek)[0])
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_claude(con, root)
+    silinecek.unlink()
+
+    prova = wh.vacuum(con, dry_run=True)
+    assert prova["files_known"] == files and prova["files_missing"] == 1
+    assert prova["events_pruned"] == silinecek_olay and prova["watermarks_pruned"] == 1
+    assert prova["dry_run"] is True
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events  # prova silmez
+
+    gercek = wh.vacuum(con)
+    assert gercek["events_pruned"] == silinecek_olay and gercek["dry_run"] is False
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events - silinecek_olay
+    assert _scalar(con, "SELECT count(*) FROM ingest_files") == files - 1
+
+    tekrar = wh.vacuum(con)  # ikinci supurme: silinecek bir sey kalmadi
+    assert tekrar["files_missing"] == 0 and tekrar["events_pruned"] == 0
+    con.close()
+
+
+def test_vacuum_reaches_rows_outside_the_current_scan_root(tmp_path: Path):
+    """Demo sizintisi senaryosu: kok artik taranmiyor, ingest budayamaz — vacuum budar."""
+    demo = _copy_fixtures(tmp_path)
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_claude(con, demo)
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") > 0
+    shutil.rmtree(demo)
+
+    baska_kok = tmp_path / "baska"
+    baska_kok.mkdir()
+    ozet = wh.ingest_claude(con, baska_kok)  # baska kokten yutum: eski satirlara dokunmaz
+    assert ozet["files_removed"] == 0
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") > 0
+
+    sonuc = wh.vacuum(con)
+    assert sonuc["files_missing"] == sonuc["files_known"] > 0
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == 0
+    assert _scalar(con, "SELECT count(*) FROM ingest_files") == 0
+    con.close()
+
+
+def test_vacuum_keeps_files_still_on_disk(tmp_path: Path):
+    root = _copy_fixtures(tmp_path)
+    _, events, _ = _parser_totals(root)
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_claude(con, root)
+
+    sonuc = wh.vacuum(con)
+    assert sonuc["files_missing"] == 0 and sonuc["missing_files"] == []
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events
+    con.close()

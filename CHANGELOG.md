@@ -6,6 +6,19 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
 ## [Yayınlanmamış]
 
 ### Eklendi
+- **Şema göçü** — ambar, sözleşme büyüdü diye silinmek zorunda değil: `connect` eksik
+  sütunları `ALTER TABLE` ile yerinde ekler; `raw_claude_events` sütun kazandıysa
+  watermark'lar sıfırlanır ve sonraki yutum tüm dosyaları yeniden okuyup yeni sütunları
+  doldurur (kaynaklar salt-okunur, bu veri kaybı değil tek seferlik tam okumadır). Tip
+  kayması onarılmaz: anlaşılır bir hata db dosyasını silip yeniden yutmayı söyler.
+  Göçü hangi komut yaptıysa stderr'e tek satırla bildirir; sözleşmede artık olmayan
+  (veya elle eklenmiş) fazla sütun hoş görülür.
+- **`kokpit vacuum`** — diskte artık var olmayan oturum dosyalarının satırlarını ambardan
+  ve watermark tablosundan söker. `ingest` budaması o anki tarama köküyle sınırlıdır;
+  vacuum taranmayan köklerden kalan satırlara da ulaşır (silinmiş demo ağacı senaryosunun
+  süpürgesi). `--dry-run` yalnız raporlar, `--json` makine-okunur özet verir. Varlığı
+  doğrulanamayan yol (erişilemeyen sürücü) diskte sayılır: şüphe satır silmez. Vacuum
+  runlog'a kendi kaydını yazmaz — ambar bakımı sahibin bir koşusu değildir.
 - **`kokpit export`** — panonun besleneceği tek JSON belgesi: `generated_at` (ISO-8601 UTC),
   `kokpit_version`, `days` ve `reports` → `daily`/`models`/`projects`/`runs`. `--out PATH`
   (varsayılan `$KOKPIT_HOME/export.json`), `--out -` ile stdout, `--pretty` ile okunabilir

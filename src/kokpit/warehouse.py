@@ -111,8 +111,21 @@ _INGEST_FILE_UPSERT = (
 )
 
 
-def connect(db_file: Path) -> duckdb.DuckDBPyConnection:
-    """Open (creating on demand) the warehouse and ensure its schema. Idempotent."""
+def connect(
+    db_file: Path,
+    on_migrate: Callable[[dict[str, Any]], None] | None = None,
+) -> duckdb.DuckDBPyConnection:
+    """Open (creating on demand) the warehouse and ensure its schema. Idempotent.
+
+    A warehouse whose tables predate the current contract is migrated in place: missing
+    columns are added (existing rows read NULL there), and when ``raw_claude_events``
+    gained one the ``ingest_files`` watermarks are cleared so the next ingest re-reads
+    every session file and backfills the new columns — sources are read-only and still
+    on disk, so this costs one full load, never data. ``on_migrate`` hears about a
+    migration that changed something; a fresh or already-current warehouse never calls
+    it. A column whose *type* drifted is not repaired silently: that is a ``ValueError``
+    telling the owner to delete the file and re-ingest (see ``_migrate_schema``).
+    """
     db_file = Path(db_file)
     db_file.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(db_file))
@@ -121,6 +134,9 @@ def connect(db_file: Path) -> duckdb.DuckDBPyConnection:
     except duckdb.Error:  # pragma: no cover - build without the ICU extension
         pass
     _ensure_schema(con)
+    migration = _migrate_schema(con)
+    if migration["added"] and on_migrate is not None:
+        on_migrate(migration)
     return con
 
 
@@ -138,6 +154,113 @@ def _ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
         "path VARCHAR PRIMARY KEY, mtime_ns BIGINT, size BIGINT, "
         "entries BIGINT, errors BIGINT, loaded_at TIMESTAMPTZ)"
     )
+
+
+# Contract-derived tables, migrated in place when the contract grows (see ``connect``).
+_TABLE_CONTRACTS: dict[str, tuple[tuple[str, ...], dict[str, str]]] = {
+    "raw_claude_events": (RAW_EVENT_COLUMNS, _EVENT_COLUMN_TYPES),
+    "fact_runs": (FACT_RUN_COLUMNS, _RUN_COLUMN_TYPES),
+}
+
+# information_schema reports expanded type names; the DDL shorthand must compare equal.
+_TYPE_SYNONYMS = {"TIMESTAMPTZ": "TIMESTAMP WITH TIME ZONE"}
+
+
+def _migrate_schema(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
+    """Bring the contract tables up to the current contract; returns what changed.
+
+    Additive only, in one transaction. A column the contract gained is ADDed (NULL on
+    existing rows); a column the warehouse has and the contract no longer knows is left
+    alone — inserts name their columns, so it simply stays NULL from here on. Type
+    drift is the one thing not repaired: rewriting a column's data is a re-ingest, not
+    a migration, so it fails loudly instead of guessing.
+    """
+    added: list[str] = []
+    watermarks_reset = False
+    con.begin()
+    try:
+        for table, (columns, types) in _TABLE_CONTRACTS.items():
+            existing = _table_columns(con, table)
+            for name in columns:
+                declared = _TYPE_SYNONYMS.get(types[name], types[name])
+                if name not in existing:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {types[name]}")
+                    added.append(f"{table}.{name}")
+                elif existing[name] != declared:
+                    raise ValueError(
+                        f"warehouse schema drifted: {table}.{name} is {existing[name]}, "
+                        f"current kokpit expects {declared} -- delete the db file "
+                        "(~/.kokpit/kokpit.duckdb, or $KOKPIT_HOME) and re-ingest"
+                    )
+        watermarks_reset = any(entry.startswith("raw_claude_events.") for entry in added)
+        if watermarks_reset:
+            con.execute("DELETE FROM ingest_files")  # full re-read backfills the new columns
+    except (duckdb.Error, ValueError):
+        _rollback(con)
+        raise
+    con.commit()
+    return {"added": added, "watermarks_reset": watermarks_reset}
+
+
+def _table_columns(con: duckdb.DuckDBPyConnection, table: str) -> dict[str, str]:
+    """Existing ``column → data_type`` map (empty when the table does not exist)."""
+    rows = con.execute(
+        "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ?",
+        [table],
+    ).fetchall()
+    return dict(rows)
+
+
+def vacuum(con: duckdb.DuckDBPyConnection, dry_run: bool = False) -> dict[str, Any]:
+    """Prune rows whose session file is gone from disk — whatever root loaded them.
+
+    ``ingest`` prunes only under its current scan root, so rows loaded from a root that
+    is no longer scanned (a deleted demo tree, an old ``KOKPIT_CLAUDE_DIR``) survive it
+    forever; this is the broom for those. A path that cannot even be checked counts as
+    still on disk — an unreachable drive must not empty the warehouse. ``dry_run=True``
+    reports the same numbers and deletes nothing.
+    """
+    known = [row[0] for row in con.execute(
+        "SELECT path FROM ingest_files "
+        "UNION SELECT DISTINCT source_file FROM raw_claude_events ORDER BY 1"
+    ).fetchall()]
+    missing = [path for path in known if not _still_on_disk(path)]
+    summary: dict[str, Any] = {
+        "files_known": len(known),
+        "files_missing": len(missing),
+        "missing_files": missing,
+        "events_pruned": sum(
+            _count(con, "SELECT count(*) FROM raw_claude_events WHERE source_file = ?", path)
+            for path in missing),
+        "watermarks_pruned": sum(
+            _count(con, "SELECT count(*) FROM ingest_files WHERE path = ?", path)
+            for path in missing),
+        "dry_run": dry_run,
+    }
+    if dry_run or not missing:
+        return summary
+    con.begin()
+    try:
+        keys = [(path,) for path in missing]
+        con.executemany("DELETE FROM raw_claude_events WHERE source_file = ?", keys)
+        con.executemany("DELETE FROM ingest_files WHERE path = ?", keys)
+    except duckdb.Error:
+        _rollback(con)
+        raise
+    con.commit()
+    return summary
+
+
+def _count(con: duckdb.DuckDBPyConnection, sql: str, param: str) -> int:
+    return int(con.execute(sql, [param]).fetchone()[0])
+
+
+def _still_on_disk(path: str) -> bool:
+    """False only when the file is verifiably gone; doubt keeps the rows."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return True
 
 
 def ingest_claude(

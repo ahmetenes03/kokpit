@@ -72,6 +72,18 @@ yutumu durdurup watermark'ı dondururdu.
 yutumun sonunda silinir (`files_removed`). Silme *yol önekiyle* sınırlıdır: başka bir
 kökten yüklenmiş satırlar bu çalışmanın işi değildir ve listelenemeyen bir kök (yanlış
 yazılmış `KOKPIT_CLAUDE_DIR`) hiçbir şey silmez — yanlış bir yol ambarı boşaltmamalı.
+Kök dışında kalan hayaletlerin süpürgesi ayrı bir komuttur: `kokpit vacuum` ambarın
+bildiği *bütün* dosyaları diske karşı doğrular ve gerçekten kaybolmuş olanların
+satırlarını (watermark'larıyla birlikte) siler. Doğrulanamayan yol diskte sayılır —
+erişilemeyen bir sürücü ambarı boşaltamaz; `--dry-run` aynı sayıları söyler, silmez.
+
+**Şema sözleşmeyi göçle takip eder.** Eski bir ambara bağlanan `connect`, sözleşmenin
+kazandığı sütunları `ALTER TABLE` ile ekler (mevcut satırlarda NULL kalırlar) ve
+`raw_claude_events` sütun kazandıysa watermark'ları sıfırlar: sonraki yutum her dosyayı
+yeniden okur ve yeni sütunları doldurur — kaynaklar salt-okunur olduğu için bunun maliyeti
+tek tam okumadır, veri değil. Fazla sütun hoş görülür (INSERT'ler sütunlarını adlandırır),
+tip kayması ise onarılmaz: veriyi yeniden yazmak göç değil yeniden yutumdur, o yüzden net
+bir hatayla durur. Göçü ilk hangi komut yaptıysa stderr'e tek satır bildirir.
 
 **Aynı olay iki dosyada olabilir.** Kök altına düşen bir yedek/senkron kopyası aynı
 `event_id`'leri ikinci kez getirir. Ambar ikisini de saklar (dosyalar gerçekten oradadır),
@@ -143,9 +155,6 @@ fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
 
 ## Bilinen sınırlar
 
-- **Şema göçü yok.** `EVENT_FIELDS` büyürse mevcut `kokpit.duckdb` eski sütunlarıyla kalır;
-  çözüm şimdilik dosyayı silip yeniden yutmaktır. Kaynaklar salt-okunur olduğu için bu
-  veri kaybı değildir, sadece zaman kaybıdır.
 - **Aynı tik + aynı boyut.** Bir dosya aynı mtime tiki içinde aynı boyuta yeniden yazılırsa
   değişmemiş görünür. Pratikte nadir; farkındalıkla kabul edilmiş bir ödünç.
 - **Runlog yüklemesi ya hep ya hiç.** `ingest_runlog` dosya başına değil satır kümesi
@@ -167,4 +176,5 @@ fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
    ambara yazan ayrı bir kilometre taşı.
 3. **Codex/Hermes yutumu.** Aynı desen: diskteki belgeli dosya biçimini oku, `EVENT_FIELDS`
    benzeri bir sözleşmeye çevir, aynı ambara yaz. Her yeni kaynak kendi fikstürleriyle gelir.
-4. **Vacuum + şema göçü.** Yukarıdaki ilk iki sınırı kapatmak.
+
+(Vacuum ve şema göçü v0.3'te indi; yukarıdaki "Tasarım kararları" bölümüne bak.)

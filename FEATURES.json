@@ -30,5 +30,17 @@
   "V03_eval_design": {
     "desc": "eval runner v0 tasarim dokumani (docs/eval-tasarim-taslagi.md)",
     "status": "passing"
+  },
+  "V03_vacuum_migration": {
+    "desc": "kokpit vacuum (kok-disi hayalet satirlar) + otomatik sema gocu (ALTER + watermark reset)",
+    "status": "passing"
+  },
+  "V03_eval_runner": {
+    "desc": "kokpit eval run/list: golden set + claude -p kosucu + fact_eval_results + report evals",
+    "status": "failing"
+  },
+  "V03_dashboard": {
+    "desc": "kokpit dashboard: export belgesini gomulu tasiyan tek dosyalik HTML pano",
+    "status": "failing"
   }
 }

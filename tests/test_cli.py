@@ -528,3 +528,64 @@ def test_demo_warning_can_be_acknowledged_and_is_absent_for_real_trees(
     _env(tmp_path, monkeypatch)  # isaretsiz (gercek) agac: hic uyari yok
     assert cli.main(["ingest"]) == 0
     assert "demo verisi" not in capsys.readouterr().err
+
+
+# --- vacuum ve sema gocu ------------------------------------------------------
+
+def _kopya_agac(tmp_path: Path) -> Path:
+    import shutil
+    kok = tmp_path / "projects"
+    shutil.copytree(FIXTURES, kok)
+    return kok
+
+
+def test_vacuum_reports_and_prunes_missing_files(tmp_path: Path, monkeypatch, capsys):
+    kok = _kopya_agac(tmp_path)
+    _env(tmp_path, monkeypatch, root=kok)
+    assert cli.main(["ingest", "--no-self-log"]) == 0
+    capsys.readouterr()
+    silinen = next(kok.rglob("*.jsonl"))
+    silinen.unlink()
+
+    assert cli.main(["vacuum", "--dry-run"]) == 0
+    yakalanan = capsys.readouterr()
+    assert "would prune" in yakalanan.out and "1 missing from disk" in yakalanan.out
+    assert "silinecek:" in yakalanan.err and silinen.name in yakalanan.err
+
+    assert cli.main(["vacuum", "--json"]) == 0
+    veri = json.loads(capsys.readouterr().out)
+    assert veri["files_missing"] == 1 and veri["dry_run"] is False
+    assert veri["events_pruned"] > 0 and veri["watermarks_pruned"] == 1
+    assert silinen.name in veri["missing_files"][0]
+
+    assert cli.main(["vacuum"]) == 0  # ikinci supurme: temiz
+    assert "0 missing from disk" in capsys.readouterr().out
+
+
+def test_vacuum_on_a_clean_warehouse_prunes_nothing(tmp_path: Path, monkeypatch, capsys):
+    _env(tmp_path, monkeypatch)
+    assert cli.main(["ingest", "--no-self-log"]) == 0
+    capsys.readouterr()
+    assert cli.main(["vacuum", "--json"]) == 0
+    veri = json.loads(capsys.readouterr().out)
+    assert veri["files_missing"] == 0 and veri["events_pruned"] == 0
+    assert veri["files_known"] == 3  # fiksturdeki uc oturum dosyasi hala diskte
+
+
+def test_any_command_announces_a_schema_migration(tmp_path: Path, monkeypatch, capsys):
+    """Eski ambara ilk dokunan komut goc yapar ve stderr'e soyler — sessiz NULL sutun olmaz."""
+    import duckdb
+    home = _env(tmp_path, monkeypatch)
+    assert cli.main(["ingest", "--no-self-log"]) == 0
+    capsys.readouterr()
+    con = duckdb.connect(str(home / "kokpit.duckdb"))
+    con.execute("ALTER TABLE raw_claude_events DROP COLUMN cwd")
+    con.close()
+
+    assert cli.main(["report", "daily"]) == 0  # rapor bile once goc eder
+    hata = capsys.readouterr().err
+    assert "şema göçü" in hata and "raw_claude_events.cwd" in hata
+    assert "watermark sıfırlandı" in hata
+
+    assert cli.main(["report", "daily"]) == 0  # ikinci calisma: goc bitti, ses yok
+    assert "şema göçü" not in capsys.readouterr().err

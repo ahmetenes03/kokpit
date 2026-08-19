@@ -17,18 +17,19 @@ Bağımlılık listesi: Python stdlib + DuckDB.
 ```
 $ pip install -e ".[dev]"
 $ kokpit --help
-usage: kokpit [-h] {log,runs,summary,ingest,report,export} ...
+usage: kokpit [-h] {log,runs,summary,ingest,report,export,vacuum} ...
 
 Personal agentic engineering cockpit
 
 positional arguments:
-  {log,runs,summary,ingest,report,export}
+  {log,runs,summary,ingest,report,export,vacuum}
     log                 append one run record
     runs                list runs, newest first
     summary             aggregate stats over runs
     ingest              load runlog + Claude Code sessions into the warehouse
     report              aggregates over the warehouse
     export              write every report into one JSON document
+    vacuum              prune rows whose session files are gone from disk
 ```
 
 ## Gerçek veri olmadan dene (demo)
@@ -209,6 +210,21 @@ kurulmamış bir ağaçtan çalışıyorsa `unknown`), `days` ve `reports` → `
   biçim verir.
 - Dışa aktarma **salt-okunur** bir işlemdir: `ingest`'in aksine runlog'a kendi kaydını
   yazmaz — dakikada bir yenilenen bir pano runlog'u şişirmesin diye.
+
+### Bakım: vacuum ve şema göçü
+
+`ingest` budaması yalnızca o anki tarama köküne bakar; artık taranmayan bir kökten
+yüklenmiş satırlar (silinmiş bir demo ağacı, eski bir `KOKPIT_CLAUDE_DIR`) ambarda kalır.
+`kokpit vacuum` ambarın bildiği **bütün** dosyaları diske karşı doğrular ve gerçekten
+kaybolmuş olanların satırlarını watermark'larıyla birlikte siler; `--dry-run` yalnız
+sayıları söyler, `--json` makine-okunur özet verir. Doğrulanamayan yol (erişilemeyen
+sürücü) diskte sayılır — şüphe satır silmez.
+
+Şema göçü kendiliğindendir: kokpit güncellenip alan sözleşmesi büyüdüğünde eski
+`kokpit.duckdb` silinmez; ilk bağlanan komut eksik sütunları ekler, stderr'e tek satırla
+bildirir ve gerekiyorsa watermark'ları sıfırlar — sonraki `kokpit ingest` her dosyayı
+yeniden okuyup yeni sütunları doldurur. Yalnızca tip kayması elle müdahale ister (mesaj
+söyler: db dosyasını sil, yeniden yut).
 
 ## Maliyet nasıl hesaplanır
 
