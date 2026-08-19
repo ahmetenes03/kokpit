@@ -217,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
+    except BrokenPipeError:
+        return 0  # `kokpit ... | head` kesintisi hata değildir
     except (ValueError, OSError) as e:
         print(f"kokpit: error: {e}", file=sys.stderr)
         return 2

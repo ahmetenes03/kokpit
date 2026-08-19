@@ -1,0 +1,136 @@
+# Kokpit
+
+Kişisel agentic engineering kokpiti: ajan koşularını, token maliyetlerini ve müdahale
+oranını tek yerde toplar.
+
+## Felsefe: toplama, uygulama değil
+
+Kokpit hiçbir harness'ı sarmalamaz, hiçbir modeli çağırmaz, ağa hiç çıkmaz. Araçların
+zaten diske yazdığı veriyi okur (Claude Code oturum JSONL dosyaları, kendi runlog'un),
+DuckDB'de birleştirir ve tek bir soruyu cevaplar: *ajanlarım ne yaptı, kaça mal oldu, ne
+kadar elle müdahale gerekti?* Bağlandığı yüzeyler dar ve belgelidir — diskteki JSONL
+dosyaları, CLI JSON çıktıları; iç API'lere asla değmez. Kaynaklara karşı salt-okunurdur.
+Bağımlılık listesi: Python stdlib + DuckDB.
+
+## Hızlı başlangıç
+
+```
+$ pip install -e ".[dev]"
+$ kokpit --help
+usage: kokpit [-h] {log,runs,summary,ingest,report} ...
+
+Personal agentic engineering cockpit
+
+positional arguments:
+  {log,runs,summary,ingest,report}
+    log                 append one run record
+    runs                list runs, newest first
+    summary             aggregate stats over runs
+    ingest              load runlog + Claude Code sessions into the warehouse
+    report              aggregates over the warehouse
+```
+
+## İki veri akışı
+
+```
+ (1) senin otomasyonların ──kokpit log──> ~/.kokpit/runlog.jsonl ─┐
+                                                                  ├─ingest─> ~/.kokpit/kokpit.duckdb ─> report
+ (2) Claude Code ──kendiliğinden──> ~/.claude/projects/**/*.jsonl ─┘       (fact_runs + raw_claude_events)
+```
+
+**runlog** kaynak bağımsızdır: n8n, PowerShell betiği, Hermes rutini, elle çalıştırdığın
+herhangi bir şey tek satırla kaydedilir. **Claude Code yutumunda** senin yapman gereken
+hiçbir şey yok; dosyalar zaten yazılıyor, `kokpit ingest` okuyor. `KOKPIT_HOME`
+(varsayılan `~/.kokpit`) Kokpit'in yazdığı tek yerdir; `KOKPIT_CLAUDE_DIR` (varsayılan
+`~/.claude/projects`) salt-okunur kaynak kökü — `kokpit ingest --claude-dir` ile tek
+seferlik de verilebilir.
+
+## Kullanım
+
+Aşağıdaki çıktıların hepsi gerçek; depodaki **sentetik fikstürlerle** üretildi.
+
+### Koşu kaydı
+
+```
+$ export KOKPIT_HOME=/tmp/kokpit-demo
+$ export KOKPIT_CLAUDE_DIR=tests/fixtures/claude_projects
+$ kokpit log --task "gece raporu derle" --agent claude-code --tokens-in 1200 --tokens-out 3400 --cost 0.0312
+f5ea4ab15e43
+$ kokpit summary --since 7d
+runs                 2
+ok                   1
+success_rate         0.5
+intervention_rate    0.5
+total_cost_usd       0.0352
+cost_per_ok_run      0.0352
+runs_with_cost       2
+tokens_in            1200
+tokens_out           3400
+cache_read           0
+cache_write          0
+skipped_malformed    0
+```
+
+`kokpit runs --since 7d` aynı kayıtları yeniden eskiye listeler; `[I]` = elle müdahale.
+
+### Yutum ve raporlar
+
+```
+$ kokpit ingest
+db        /tmp/kokpit-demo/kokpit.duckdb
+runlog    2 runs (0 malformed skipped)
+claude    tests/fixtures/claude_projects
+          3 files seen, 3 loaded, 0 unchanged
+          8 events, 2 parse errors
+```
+
+İkinci çalıştırma `0 loaded, 3 unchanged` der: yutum artımlıdır, değişmeyen dosya açılmaz
+bile. `2 parse errors` fikstürlerdeki kasıtlı bozuk satırlardır — sayılır, asla çökmez.
+
+```
+$ kokpit report daily
+day         events  in    out  cache_r  cache_w  cache_share        cost
+----------  ------  --  -----  -------  -------  -----------  ----------
+2026-08-17       6  78  1,661   46,400    1,554        0.998  ~$0.0459+?
+2026-08-18       2   7      0    2,048        0        0.997    ~$0.0011
+
+~ = includes estimated cost (pricing.py, 2026-08 (approximate)); +? = model missing from the pricing table
+
+$ kokpit report models            # aynı uyarı satırı burada da yazılır
+model              events  in  out  cache_r  cache_w  cache_share       cost
+-----------------  ------  --  ---  -------  -------  -----------  ---------
+claude-opus-5           3  24  460   41,048      250        0.999   ~$0.0337
+claude-sonnet-4-5       2  51  933    5,000    1,264         0.99   ~$0.0128
+claude-haiku-4-5        2   3   58      900       40        0.997   ~$0.0004
+unknown-model           1   7  210    1,500        0        0.995  $0.0000+?
+```
+
+Diğer raporlar: `kokpit report projects` (proje klasörü başına, oturum sayısıyla) ve
+`kokpit report runs` (runlog'un tek satırlık özeti). Pencere `--days N` ile ayarlanır
+(varsayılan: `daily` 14, diğerleri 30 tam UTC günü, bugün dahil). Her rapor `--json`
+kabul eder; JSON çıktı tablodaki her sütunu **ve** ham `recorded_cost` / `estimated_cost`
+alanlarını taşır — ileride yapılacak panonun besleneceği yüzey budur.
+
+## Maliyet nasıl hesaplanır
+
+İki tür sayı vardır ve Kokpit bunları **asla karıştırmaz**: **kayıtlı** maliyet kaynağın
+kendi yazdığı `costUSD`'dir (yalnız gerçek bir sayıysa kabul edilir; `"0.02"` metni veya
+`null` "bilinmiyor" demektir), **tahmini** maliyet ise `costUSD` taşımayan satırlar için
+`src/kokpit/pricing.py` tablosundan hesaplanır. Raporda `$0.0123` tamamının kayıtlı
+olduğunu, `~$0.0459` içinde tahmin bulunduğunu, `+?` ise bir kısmının hiç fiyatlanamadığını
+(model tabloda yok → gerçek tutar bundan **yüksek**) gösterir.
+
+`pricing.py` tablosu **yaklaşıktır ve otoriter değildir** (Ağustos 2026 anlık görüntüsü).
+Kokpit ağa çıkmadığı için güncel fiyatı bilemez: sayıya güvenmeden önce sağlayıcının fiyat
+sayfasıyla doğrula, sapmışsa `PRICES_USD_PER_MTOK` sözlüğünü elle düzelt. Tablodaki bir
+hata kayıtlı maliyeti bozamaz, çünkü ikisi ayrı toplanır; tabloda bulunmayan model sıfır
+sayılmaz, fiyatlanmaz ve `+?` ile bildirilir.
+
+## Devamı
+
+- `docs/kurulum-windows.md` — Windows kurulumu, ilk gerçek yutum, `ccusage` ile mutabakat
+- `docs/mimari.md` — modül haritası, tasarım kararları, bilinen sınırlar, yol haritası
+- `AGENTS.md` — bu depoda çalışacak ajanlar için kurallar
+- `SPEC.md` — kapsam ve hedef-dışı listesi; `CHANGELOG.md` — sürüm geçmişi
+
+Testler: `python -m pytest -q` (96 test). Yeşil değilse özellik "bitti" sayılmaz.

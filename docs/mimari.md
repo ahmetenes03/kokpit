@@ -1,0 +1,126 @@
+# Mimari
+
+Kokpit yedi modülden oluşur; her biri tek bir şeyin sahibidir. Kural şu: bir bilgi
+nerede tanımlıysa oradan türetilir, ikinci bir yerde tekrar yazılmaz.
+
+## Veri akışı
+
+```
+  KAYNAKLAR (salt-okunur)              KOKPIT (yazdığı tek yer: KOKPIT_HOME)
+
+  senin otomasyonların
+        │  cli: kokpit log
+        ▼
+  ~/.kokpit/runlog.jsonl ─────────┐
+                                  │  warehouse.ingest_runlog
+                                  │  (truncate + insert, tek işlem)
+  Claude Code                     │
+        │  kendiliğinden yazar    ▼
+        ▼                   ┌───────────────────────────────┐
+  ~/.claude/projects/       │    ~/.kokpit/kokpit.duckdb    │
+     <encoded-dir>/*.jsonl  │                               │
+        │                   │  fact_runs                    │
+        │  claude_sessions  │  raw_claude_events            │
+        │  .iter_session_-  │  ingest_files (watermark)     │
+        │   events          └───────────────────────────────┘
+        ▼                                  │
+  olay listesi (EVENT_FIELDS)              │  reports.py: SQL'de agrega
+        │                                  ▼
+        │  warehouse.ingest_claude    (kova, model) satırları
+        │  (dosya başına DELETE+INSERT)     │
+        └──────────────────────────►        │  pricing.py: Python'da fiyatla
+                                            ▼
+                                      cli.py: tablo | --json
+```
+
+## Modüller
+
+| Modül | Sahibi olduğu şey |
+|---|---|
+| `paths.py` | Tüm yol çözümü. `KOKPIT_HOME` (yazma), `KOKPIT_CLAUDE_DIR` (okuma). Başka hiçbir modül yol kurmaz. |
+| `runlog.py` | `RunRecord`, ekleme-tek-yönlü JSONL, `parse_since`, `summarize`. |
+| `claude_sessions.py` | Savunmacı JSONL ayrıştırıcı ve **`EVENT_FIELDS`** sözleşmesi. |
+| `warehouse.py` | DuckDB şeması, artımlı yükleme, watermark, atomik işlemler. |
+| `pricing.py` | Fiyat tablosu + `estimate_cost`. Elle düzenlenir, ağa çıkmaz. |
+| `reports.py` | `daily` / `models` / `projects` / `runs_overview`. |
+| `cli.py` | argparse + metin tablosu. İş mantığı yok. |
+
+## Tasarım kararları
+
+**EVENT_FIELDS sözleşmesi.** Ayrıştırıcı her olayda aynı 13 anahtarı döndürmeye söz verir.
+Ambarın alt akışındaki her şey bu söze dayanır; alan eklemek/çıkarmak tek yerde yapılır.
+
+**Şema sözleşmeden türetilir.** `RAW_EVENT_COLUMNS = EVENT_FIELDS + (project, source_file)`
+ve DDL bu demetten üretilir — yani ayrıştırıcı ile tablo arasında sessiz kayma imkânsız.
+Tipi bildirilmemiş bir alan eklenirse modül `import` anında `KeyError` ile patlar; yanlış
+davranış yerine gürültülü hata tercih edilir.
+
+**Dosya başına atomik yükleme + watermark.** `ingest_files(path, mtime_ns, size, entries,
+errors, loaded_at)` tablosu her oturum dosyasının son okunan halini tutar. `(mtime_ns,
+size)` aynıysa dosya açılmaz bile; değiştiyse `DELETE ... WHERE source_file = ?` + yeniden
+`INSERT` **tek işlem** içinde yapılır. Sonuç: iki kez yutmak ne satır çoğaltır ne de yarım
+yazılmış dosya bırakır. Runlog'da watermark yok — küçük ve yalnızca eklendiği için
+truncate+insert hem daha ucuz hem doğası gereği idempotent.
+
+**Zaman damgaları: TRY_CAST.** Ayrıştırıcı ISO metnini UTC'ye normalize eder ama
+okuyamadığını olduğu gibi bırakır; ambar `TRY_CAST(? AS TIMESTAMPTZ)` ile yükler, yani
+çözülemeyen damga yükü düşürmez, `NULL` olur. Raporlarda pencere koşulu bilerek
+`(ts IS NULL OR ts >= ...)` biçimindedir: okunamayan bir damga bir *olgudur*, filtre değil
+— satır `unknown-date` kovasında görünür, sessizce kaybolmaz. Aynı mantık boş model ve
+boş proje için de geçerli (`unknown-model`, `unknown-project`).
+
+**pytz tuzağı.** duckdb'nin Python istemcisi bir TIMESTAMPTZ **değerini** Python'a
+taşımak için `pytz` ister; kokpit onu bağımlılık listesine almaz. Bu yüzden hiçbir sorgu
+`ts`'yi doğrudan seçmez: `strftime(ts, '%Y-%m-%d')`, `ts::VARCHAR` veya `epoch(ts)`
+kullanılır. Yan fayda: rapor satırları hiç dönüşüm gerekmeden JSON'a serileşir.
+
+**Maliyet dürüstlüğü.** `costUSD` yalnızca gerçek bir sayıysa kabul edilir (`"0.02"` metni
+ya da `null` "bilinmiyor"dur). Kayıtlı ve tahmini maliyet ayrı birikeçlerde toplanır ve
+raporda ayrı alanlar olarak çıkar; ekranda `~` tahmin karışımını, `+?` fiyatlanamayan bir
+kısım olduğunu bildirir. Tabloda olmayan model **sıfır sayılmaz**; fiyatlanmaz ve toplamın
+eksik olduğu açıkça söylenir.
+
+**SQL'de agrega, Python'da fiyat.** SQL `(kova, model)` kırılımında sayar ve ayrıca
+"henüz fiyatlanmamış" token'ları `CASE WHEN cost_usd IS NULL` ile ayrı toplar; Python bu
+satırları model fiyatıyla çarpıp kovaya katlar. Model kırılımı yalnızca doğru fiyatı
+uygulayabilmek için vardır, çağıran onu görmez. Bölüşüm bilinçli: sayma işi veritabanının,
+fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
+
+## Test stratejisi
+
+- Kaynak modül başına bir test modülü; toplam 96 test (`python -m pytest -q`).
+- Fikstürler `tests/fixtures/claude_projects/` altında **sentetiktir** — depoda asla gerçek
+  kullanıcı verisi bulunmaz. Kasten düşmancadır: yarım kesilmiş JSON satırı, nesne olmayan
+  geçerli JSON, metin `costUSD`, `usage: null`, boş `usage`, uuid'siz girdi, naive ve
+  offset'li damgalar, bir de görmezden gelinmesi gereken `.txt` dosyası.
+- Beklenen değerler elle yazılmaz, **ayrıştırıcıdan türetilir**; böylece fikstür değişince
+  test de kendiliğinden doğru kalır.
+- Mutasyon kontrolü: kaynağa kasten hata ekilip testlerin yakalayıp yakalamadığı ölçüldü
+  (M3'te 6/6, M4'te 13/13 yakalandı). Yeşil testin gerçekten koruma sağladığının kanıtı bu.
+- Uyarılar hata sayılır (`-W error` temiz).
+
+## Bilinen sınırlar
+
+- **Şema göçü yok.** `EVENT_FIELDS` büyürse mevcut `kokpit.duckdb` eski sütunlarıyla kalır;
+  çözüm şimdilik dosyayı silip yeniden yutmaktır. Kaynaklar salt-okunur olduğu için bu
+  veri kaybı değildir, sadece zaman kaybıdır.
+- **Silinen kaynak dosyalar kalır.** Diskten silinen bir oturum dosyasının satırları ambarda
+  durur; henüz vacuum adımı yok.
+- **Aynı tik + aynı boyut.** Bir dosya aynı mtime tiki içinde aynı boyuta yeniden yazılırsa
+  değişmemiş görünür. Pratikte nadir; farkındalıkla kabul edilmiş bir ödünç.
+- **Codex/Hermes ayrıştırıcıları yok.** SPEC'te "stub + TODO" deniyor; şu an modül bile yok,
+  yalnızca bu satır TODO görevi görüyor.
+- **`meta` alanı ambarda yok.** `RunRecord.meta` serbest biçimli sözlük olduğu için
+  `fact_runs`'a taşınmadı; JSONL'de duruyor.
+- **Sidechain ayrımı raporlanmıyor.** `is_sidechain` saklanır ama hiçbir rapor onunla
+  filtrelemez veya kırmaz.
+
+## Yol haritası (v0.3+)
+
+1. **Pano.** Her raporun `--json` çıktısı zaten makine-okunur; pano bu yüzeyin üstüne
+   oturacak, yeni bir veri yolu açılmayacak (dataviz kuralları geçerli).
+2. **Eval koşucusu.** Ajan çıktılarını tekrarlanabilir biçimde puanlayıp sonucu aynı
+   ambara yazan ayrı bir kilometre taşı.
+3. **Codex/Hermes yutumu.** Aynı desen: diskteki belgeli dosya biçimini oku, `EVENT_FIELDS`
+   benzeri bir sözleşmeye çevir, aynı ambara yaz. Her yeni kaynak kendi fikstürleriyle gelir.
+4. **Vacuum + şema göçü.** Yukarıdaki ilk iki sınırı kapatmak.

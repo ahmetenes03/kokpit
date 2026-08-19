@@ -37,13 +37,13 @@ Design rules (from the owner's system principles):
   Fixtures: synthetic sample files in `tests/fixtures/` (never real data in repo).
 - **M3 warehouse** (DuckDB, file `~/.kokpit/kokpit.duckdb`):
   - `raw_claude_events` (one row per JSONL entry with usage), `fact_runs` (from runlog).
-  - Incremental load: per-file watermark table `ingest_files(path, mtime, size,
+  - Incremental load: per-file watermark table `ingest_files(path, mtime_ns, size,
     entries, errors, loaded_at)`; reload only new/changed files; idempotent
     (delete+reinsert per file transaction).
 - **M4 reports**:
   - `kokpit ingest` — scan+load runlog & Claude sessions (paths configurable via
     `KOKPIT_CLAUDE_DIR`, default `~/.claude/projects`).
-  - `kokpit report daily [--days 14]` — per-day: events, tokens by class
+  - `kokpit report daily [--days 14]`, `kokpit report runs` — per-day: events, tokens by class
     (incl. cache share), est. cost.
   - `kokpit report models [--since 30d]` — per-model aggregates.
   - `kokpit report projects [--since 30d]` — per-project-dir aggregates.
@@ -56,7 +56,7 @@ Design rules (from the owner's system principles):
 ## Explicit non-goals (v0.x)
 
 - No dashboard UI (v0.3, built together in the morning — dataviz rules apply).
-- No Codex/Hermes parsers yet (schema stubs + TODO only).
+- No Codex/Hermes parsers yet (roadmap: docs/mimari.md). RunRecord.meta stays in JSONL, not warehoused.
 - No eval runner (separate milestone later).
 - No writes to any external system; no network calls at all.
 
@@ -65,4 +65,4 @@ Design rules (from the owner's system principles):
 1. `pip install -e .` inside the repo → `kokpit --help` works.
 2. `kokpit ingest` against real `~/.claude/projects` → nonzero events, zero crashes.
 3. `kokpit report daily` numbers roughly reconcile with `npx ccusage daily`
-   (cache-token cost dominance expected; see docs/karsilastirma-ccusage.md).
+   (cache-token cost dominance expected; see docs/kurulum-windows.md §5).

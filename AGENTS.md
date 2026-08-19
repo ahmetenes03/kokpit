@@ -1,0 +1,66 @@
+# AGENTS.md — kokpit
+
+Personal agentic engineering cockpit: reads what other tools already write to disk
+(Claude Code session JSONL, its own runlog), unifies it in DuckDB, reports cost and
+intervention. Docs are Turkish; code, identifiers and commit messages stay English.
+
+## Module map (`src/kokpit/`)
+
+| Module | Owns |
+|---|---|
+| `paths.py` | Every path resolution. `KOKPIT_HOME` (writes), `KOKPIT_CLAUDE_DIR` (read-only source). Nothing else builds paths. |
+| `runlog.py` | `RunRecord` dataclass, append-only JSONL, `parse_since`, `summarize`. Kokpit's own write surface. |
+| `claude_sessions.py` | Defensive Claude Code JSONL parser. Owns `EVENT_FIELDS` — the 13-field contract everything downstream depends on. |
+| `warehouse.py` | DuckDB schema (`raw_claude_events`, `fact_runs`, `ingest_files`), incremental ingest, watermarks. |
+| `pricing.py` | `PRICES_USD_PER_MTOK` table + `estimate_cost`. Approximate by design, hand-edited, no network. |
+| `reports.py` | `daily` / `models` / `projects` / `runs_overview`. Aggregate in SQL, price in Python, return JSON-safe dicts. |
+| `cli.py` | argparse wiring + text table rendering only. No business logic lives here. |
+
+Tests mirror modules one-to-one in `tests/`; synthetic session fixtures live in
+`tests/fixtures/claude_projects/` (never real user data in the repo).
+
+## Commands
+
+```bash
+pip install -e ".[dev]"          # editable install + pytest
+python -m pytest -q              # 96 tests, must be green before anything is "done"
+
+# end-to-end smoke against fixtures, isolated from real data:
+export KOKPIT_HOME=/tmp/kokpit-smoke
+export KOKPIT_CLAUDE_DIR=tests/fixtures/claude_projects
+kokpit ingest                    # 3 files seen, 3 loaded, 8 events, 2 parse errors
+kokpit ingest                    # 3 files seen, 0 loaded, 3 unchanged  (idempotence)
+kokpit report daily
+kokpit report models --json
+```
+
+Always export `KOKPIT_HOME` before running the CLI in a sandbox: the default writes to
+`~/.kokpit`.
+
+## Hard rules
+
+1. **Dependencies: Python stdlib + duckdb.** `pytest` is the only dev extra. No network
+   calls anywhere, at runtime or in tests.
+2. **Every feature lands with tests.** Prefer test-first. Assertions derive expected
+   values from the parser, not from hand-copied constants.
+3. **Defensive parsing.** Source data may drift. Count errors, never raise: malformed
+   lines, wrong types, missing files are all counters, not exceptions.
+4. **Never materialize a TIMESTAMPTZ into Python.** duckdb's Python client needs `pytz`
+   for that and we do not ship it. Select `ts::VARCHAR`, `strftime(ts, ...)` or
+   `epoch(ts)` instead. This is a real crash, not a style preference.
+5. **Recorded and estimated cost never mix.** `costUSD` is only accepted when it is a
+   real number. Unknown model means unpriced and flagged (`+?`), never a fabricated zero.
+6. **Read-only toward sources.** Kokpit writes exactly two files, both under
+   `KOKPIT_HOME`: `runlog.jsonl` and `kokpit.duckdb`.
+7. **Schema follows the contract.** Warehouse DDL is derived from `EVENT_FIELDS`; adding
+   a parser field without a declared type must fail loudly at import, not silently drop.
+8. **Windows-first paths, OS-agnostic code.** `pathlib` everywhere; ASCII-only CLI output
+   (the owner's console may be cp1252).
+
+## Process discipline
+
+- `FEATURES.json` is the work queue: pick the next `failing` feature, implement, flip to
+  `passing` only when `python -m pytest -q` is green.
+- `PROGRESS.md` gets 2-4 lines per slice: what landed, the design decision behind it, and
+  what the next slice must know. Write the trap you just discovered — that is the point.
+- One slice, one commit. Do not touch the owner's machine or vault; sandbox only.
