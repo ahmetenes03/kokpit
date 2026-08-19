@@ -17,7 +17,7 @@
   },
   "M4_reports": {
     "desc": "daily/models/projects reports correct on fixtures, --json works",
-    "status": "failing"
+    "status": "passing"
   },
   "M5_docs_review": {
     "desc": "README/AGENTS/kurulum docs + adversarial review findings addressed",

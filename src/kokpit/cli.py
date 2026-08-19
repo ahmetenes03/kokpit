@@ -4,9 +4,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
+from typing import Any
 
+from . import reports as rp
 from . import runlog as rl
-from .paths import runlog_path
+from . import warehouse as wh
+from .paths import claude_projects_dir, db_path, runlog_path
+from .pricing import PRICES_AS_OF
 
 
 def _cmd_log(args: argparse.Namespace) -> int:
@@ -62,6 +67,107 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    root = Path(args.claude_dir) if args.claude_dir else claude_projects_dir()
+    db = db_path()
+    con = wh.connect(db)
+    try:
+        runs = wh.ingest_runlog(con, runlog_path())
+        claude = wh.ingest_claude(con, root)
+    finally:
+        con.close()
+    summary = {"db": str(db), "claude_dir": str(root), "runlog": runs, "claude": claude}
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+    print(f"db        {db}")
+    print(f"runlog    {runs['rows_loaded']} runs"
+          f" ({runs['skipped_malformed']} malformed skipped)")
+    print(f"claude    {root}")
+    print(f"          {claude['files_seen']} files seen, {claude['files_loaded']} loaded, "
+          f"{claude['files_skipped']} unchanged")
+    print(f"          {claude['events_loaded']} events, {claude['parse_errors']} parse errors")
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    days = args.days if args.days is not None else _REPORT_DEFAULT_DAYS[args.what]
+    con = wh.connect(db_path())
+    try:
+        rows = _REPORTS[args.what](con, days)
+    finally:
+        con.close()
+    if args.json:
+        print(json.dumps({"report": args.what, "days": days, "rows": rows},
+                         ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print("(no data - run `kokpit ingest` first?)")  # ASCII: Windows konsolu cp1252 olabilir
+        return 0
+    _print_table(rows, _TEXT_COLUMNS.get(args.what))
+    if any(r.get("estimated_cost") or r.get("unknown_pricing") for r in rows):
+        print(f"\n~ = includes estimated cost (pricing.py, {PRICES_AS_OF}); "
+              "+? = model missing from the pricing table")
+    return 0
+
+
+# Columns shown in text mode; --json always carries every field.
+_TOKEN_COLUMNS = (
+    ("input_tokens", "in"), ("output_tokens", "out"),
+    ("cache_read", "cache_r"), ("cache_write", "cache_w"), ("cache_share", "cache_share"),
+)
+_TEXT_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "daily": (("day", "day"), ("events", "events")) + _TOKEN_COLUMNS
+             + (("total_cost_display", "cost"),),
+    "models": (("model", "model"), ("events", "events")) + _TOKEN_COLUMNS
+              + (("total_cost_display", "cost"),),
+    "projects": (("project", "project"), ("sessions", "sessions"), ("events", "events"))
+                + _TOKEN_COLUMNS + (("total_cost_display", "cost"),),
+}
+_REPORTS = {
+    "daily": rp.daily,
+    "models": rp.models,
+    "projects": rp.projects,
+    "runs": rp.runs_overview,
+}
+_REPORT_DEFAULT_DAYS = {"daily": 14, "models": 30, "projects": 30, "runs": 30}
+
+
+def _print_table(rows: list[dict], columns: tuple[tuple[str, str], ...] | None) -> None:
+    """Aligned plain-text table: numbers right, text left. No dependencies, no colours."""
+    columns = columns or tuple((key, key) for key in rows[0])
+    cells = [[_cell(r.get(key)) for key, _ in columns] for r in rows]
+    widths = [max(len(head), *(len(row[i]) for row in cells))
+              for i, (_, head) in enumerate(columns)]
+    right = [all(_numeric(r.get(key)) for r in rows) for key, _ in columns]
+    print("  ".join(_pad(head, widths[i], right[i]) for i, (_, head) in enumerate(columns)))
+    print("  ".join("-" * w for w in widths))
+    for row in cells:
+        print("  ".join(_pad(text, widths[i], right[i]) for i, text in enumerate(row)))
+
+
+def _pad(text: str, width: int, right: bool) -> str:
+    return text.rjust(width) if right else text.ljust(width)
+
+
+def _numeric(value: Any) -> bool:
+    """Numbers — and the money strings the reports pre-render — line up on the right."""
+    return not isinstance(value, str) or value.startswith(("$", "~$"))
+
+
+def _cell(value: Any) -> str:
+    """One value → display text. Unknown is '-', never a fabricated zero."""
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        return f"{value:.6f}".rstrip("0").rstrip(".")
+    if isinstance(value, int):
+        return f"{value:,}"
+    return str(value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="kokpit", description="Personal agentic engineering cockpit")
     sub = p.add_subparsers(dest="command", required=True)
@@ -90,6 +196,19 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--since", default=None)
     sm.add_argument("--json", action="store_true")
     sm.set_defaults(func=_cmd_summary)
+
+    ig = sub.add_parser("ingest", help="load runlog + Claude Code sessions into the warehouse")
+    ig.add_argument("--claude-dir", default=None,
+                    help="session root (default: KOKPIT_CLAUDE_DIR or ~/.claude/projects)")
+    ig.add_argument("--json", action="store_true")
+    ig.set_defaults(func=_cmd_ingest)
+
+    rp_ = sub.add_parser("report", help="aggregates over the warehouse")
+    rp_.add_argument("what", choices=sorted(_REPORTS))
+    rp_.add_argument("--days", type=int, default=None,
+                     help="window in whole UTC days, today included (daily: 14, others: 30)")
+    rp_.add_argument("--json", action="store_true")
+    rp_.set_defaults(func=_cmd_report)
 
     return p
 

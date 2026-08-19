@@ -1,0 +1,220 @@
+"""Reports over the warehouse: aggregate in SQL, price in Python, return plain dicts.
+
+Every function returns ``list[dict]`` holding only strings and numbers — dates arrive as
+``'YYYY-MM-DD'`` text, never as datetime objects, because materializing a TIMESTAMPTZ in
+duckdb's Python client would drag in ``pytz`` (see ``warehouse`` module docstring). The
+same rule makes the rows JSON-serializable for free.
+
+Three conventions hold across all reports:
+
+* **Nothing is dropped silently.** Rows whose ``ts`` failed to parse have no day, so they
+  land in an ``unknown-date`` bucket instead of vanishing from every window; an empty
+  model or project becomes ``unknown-model`` / ``unknown-project``.
+* **Recorded and estimated cost never mix.** ``recorded_cost`` sums the ``costUSD`` the
+  source itself wrote; ``estimated_cost`` prices only the rows that lack it, using
+  ``pricing`` (approximate!). When some of those rows use a model the pricing table does
+  not know, they are simply not priced and ``unknown_pricing`` says the total is short.
+* **Windows are whole UTC days**, ``days`` counting today: ``days=1`` is today only.
+  Days without events are absent, not zero-filled.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import duckdb
+
+from .pricing import estimate_cost
+
+UNKNOWN_DATE = "unknown-date"
+UNKNOWN_MODEL = "unknown-model"
+UNKNOWN_PROJECT = "unknown-project"
+
+# Costs are reported to the micro-dollar; below that the pricing table's own error dominates.
+COST_DECIMALS = 6
+
+# Bucket expressions. Module constants only — never caller input, so inlining them is safe.
+_DAY_BUCKET = f"COALESCE(strftime(ts, '%Y-%m-%d'), '{UNKNOWN_DATE}')"
+_MODEL_BUCKET = f"COALESCE(NULLIF(model, ''), '{UNKNOWN_MODEL}')"
+_PROJECT_BUCKET = f"COALESCE(NULLIF(project, ''), '{UNKNOWN_PROJECT}')"
+
+# ts IS NULL survives every window: an unreadable stamp is a fact, not a filter.
+_WINDOW = "(ts IS NULL OR ts >= date_trunc('day', now()) - to_days(CAST(? AS INTEGER) - 1))"
+
+_GROUP_FIELDS = (
+    "bucket", "model", "events",
+    "input_tokens", "output_tokens", "cache_read", "cache_write",
+    "recorded_cost",
+    "est_input", "est_output", "est_cache_read", "est_cache_write",
+    "unpriced_events",
+)
+
+
+def daily(con: duckdb.DuckDBPyConnection, days: int = 14) -> list[dict]:
+    """Per-day totals over the last ``days`` UTC days, oldest first, unknown-date last."""
+    rows = [
+        _finish("day", bucket, acc)
+        for bucket, acc in _by_bucket(con, _DAY_BUCKET, days).items()
+    ]
+    return sorted(rows, key=lambda r: (r["day"] == UNKNOWN_DATE, r["day"]))
+
+
+def models(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[dict]:
+    """Per-model totals, most expensive first."""
+    rows = [
+        _finish("model", bucket, acc)
+        for bucket, acc in _by_bucket(con, _MODEL_BUCKET, since_days).items()
+    ]
+    return sorted(rows, key=lambda r: (-r["total_cost"], r["model"]))
+
+
+def projects(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[dict]:
+    """Per-project totals plus that project's distinct session count, most expensive first."""
+    sessions = dict(con.execute(
+        f"SELECT {_PROJECT_BUCKET} AS bucket, count(DISTINCT session_id) "
+        f"FROM raw_claude_events WHERE {_WINDOW} GROUP BY 1",
+        [_window_days(since_days)],
+    ).fetchall())
+    rows = [
+        _finish("project", bucket, acc, {"sessions": int(sessions.get(bucket, 0))})
+        for bucket, acc in _by_bucket(con, _PROJECT_BUCKET, since_days).items()
+    ]
+    return sorted(rows, key=lambda r: (-r["total_cost"], r["project"]))
+
+
+def runs_overview(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[dict]:
+    """Single-row summary of ``fact_runs`` (the owner's own runlog), always one row.
+
+    ``total_cost`` is recorded cost only: the runlog is Kokpit's own write surface, so a
+    missing cost there is a gap to fix at logging time, not something to guess at. Compare
+    with ``runs_with_cost`` before trusting it.
+    """
+    runs, ok, interventions, total_cost, with_cost = con.execute(
+        "SELECT count(*), count(*) FILTER (WHERE status = 'ok'), "
+        "count(*) FILTER (WHERE intervention), COALESCE(sum(cost_usd), 0.0), "
+        "count(*) FILTER (WHERE cost_usd IS NOT NULL) "
+        f"FROM fact_runs WHERE {_WINDOW}",
+        [_window_days(since_days)],
+    ).fetchone()
+    return [{
+        "runs": int(runs),
+        "ok": int(ok),
+        "success_rate": round(ok / runs, 3) if runs else None,
+        "intervention_rate": round(interventions / runs, 3) if runs else None,
+        "total_cost": round(float(total_cost), COST_DECIMALS),
+        "runs_with_cost": int(with_cost),
+    }]
+
+
+def _by_bucket(
+    con: duckdb.DuckDBPyConnection, bucket_expr: str, days: int
+) -> dict[str, dict[str, Any]]:
+    """Group events by (bucket, model) in SQL, then fold the models into one accumulator.
+
+    The per-model split exists only so unrecorded rows can be priced with that model's
+    prices; callers see the rolled-up bucket.
+    """
+    accumulators: dict[str, dict[str, Any]] = {}
+    for group in _event_groups(con, bucket_expr, days):
+        acc = accumulators.setdefault(group["bucket"], _empty_bucket())
+        for field in ("events", "input_tokens", "output_tokens", "cache_read", "cache_write"):
+            acc[field] += group[field]
+        acc["recorded_cost"] += group["recorded_cost"]
+        estimated = estimate_cost(
+            {
+                "input_tokens": group["est_input"],
+                "output_tokens": group["est_output"],
+                "cache_read_tokens": group["est_cache_read"],
+                "cache_write_tokens": group["est_cache_write"],
+            },
+            group["model"],
+        )
+        if estimated is None:  # no price for this model → that part of the bill is unknown
+            acc["unpriced_events"] += group["unpriced_events"]
+        else:
+            acc["estimated_cost"] += estimated
+    return accumulators
+
+
+def _event_groups(
+    con: duckdb.DuckDBPyConnection, bucket_expr: str, days: int
+) -> list[dict[str, Any]]:
+    """One row per (bucket, model): totals, recorded cost, and the tokens still to price."""
+    sql = (
+        f"SELECT {bucket_expr} AS bucket, {_MODEL_BUCKET} AS model, count(*), "
+        "COALESCE(sum(input_tokens), 0), COALESCE(sum(output_tokens), 0), "
+        "COALESCE(sum(cache_read_tokens), 0), COALESCE(sum(cache_write_tokens), 0), "
+        "COALESCE(sum(cost_usd), 0.0), "
+        "COALESCE(sum(CASE WHEN cost_usd IS NULL THEN input_tokens END), 0), "
+        "COALESCE(sum(CASE WHEN cost_usd IS NULL THEN output_tokens END), 0), "
+        "COALESCE(sum(CASE WHEN cost_usd IS NULL THEN cache_read_tokens END), 0), "
+        "COALESCE(sum(CASE WHEN cost_usd IS NULL THEN cache_write_tokens END), 0), "
+        "count(*) FILTER (WHERE cost_usd IS NULL) "
+        f"FROM raw_claude_events WHERE {_WINDOW} GROUP BY 1, 2"
+    )
+    rows = con.execute(sql, [_window_days(days)]).fetchall()
+    return [dict(zip(_GROUP_FIELDS, row)) for row in rows]
+
+
+def _empty_bucket() -> dict[str, Any]:
+    return {
+        "events": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "recorded_cost": 0.0,
+        "estimated_cost": 0.0,
+        "unpriced_events": 0,
+    }
+
+
+def _finish(
+    label: str, bucket: str, acc: dict[str, Any], extra: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Accumulator → report row: derived ratios, rounding, and the honesty markers.
+
+    ``extra`` lands right after the label column, for per-report additions like ``sessions``.
+    """
+    recorded = round(acc["recorded_cost"], COST_DECIMALS)
+    estimated = round(acc["estimated_cost"], COST_DECIMALS)
+    total = round(recorded + estimated, COST_DECIMALS)
+    unknown_pricing = acc["unpriced_events"] > 0
+    return {
+        label: bucket,
+        **(extra or {}),
+        "events": acc["events"],
+        "input_tokens": acc["input_tokens"],
+        "output_tokens": acc["output_tokens"],
+        "cache_read": acc["cache_read"],
+        "cache_write": acc["cache_write"],
+        "cache_share": _cache_share(acc["input_tokens"], acc["cache_read"]),
+        "recorded_cost": recorded,
+        "estimated_cost": estimated,
+        "total_cost": total,
+        "total_cost_display": _cost_display(total, estimated, unknown_pricing),
+        "unknown_pricing": unknown_pricing,
+        "unpriced_events": acc["unpriced_events"],
+    }
+
+
+def _cache_share(input_tokens: int, cache_read: int) -> float | None:
+    """Share of prompt tokens served from cache. None when there were no prompt tokens."""
+    prompt = input_tokens + cache_read
+    return round(cache_read / prompt, 3) if prompt else None
+
+
+def _cost_display(total: float, estimated: float, unknown_pricing: bool) -> str:
+    """``$x`` recorded, ``~$x`` partly estimated, trailing ``+?`` when part could not be priced."""
+    text = f"~${total:.4f}" if estimated > 0 else f"${total:.4f}"
+    return text + "+?" if unknown_pricing else text
+
+
+def _window_days(days: Any) -> int:
+    """Window length in days, validated: a nonsense window must fail loudly, not silently."""
+    try:
+        count = int(days)
+    except (TypeError, ValueError):
+        raise ValueError(f"days must be a whole number, got {days!r}") from None
+    if count < 1:
+        raise ValueError(f"days must be >= 1, got {count}")
+    return count

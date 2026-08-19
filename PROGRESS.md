@@ -22,3 +22,9 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - 20 yeni test (mutasyon-kontrollü: 6 tohum hata, 6'sı yakalandı); toplam 57 yeşil.
 - Fable hijyen: .gitignore eklendi, pyc'ler repo dışına, test kaynak sızıntısı düzeltildi (-W error temiz).
 - M4 için kritik not: TIMESTAMPTZ'yi Python'a materialize etme (pytz tuzağı) → raporlar strftime/::VARCHAR kullanacak.
+
+## 01:1x UTC — Dilim 4 (M4) — Opus uyguladı (13/13 mutasyon yakalandı), Fable doğruladı
+- pricing.py (tahmini/kayıtlı maliyet ayrımı dürüst), reports.py (SQL agregat + Python fiyatlama),
+  CLI: ingest + report daily|models|projects|runs (--json). 96 test yeşil.
+- Uçtan uca duman: fikstürlerle ingest→rapor zinciri çalışıyor; cache_share ~%99 (gerçekçi!).
+- Sıradaki: M5 docs + bağımsız çekişmeli inceleme + gece raporu/teslim paketi.
