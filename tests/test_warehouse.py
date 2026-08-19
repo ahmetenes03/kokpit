@@ -50,6 +50,14 @@ def _scalar(con, sql: str, params: list | None = None):
     return con.execute(sql, params or []).fetchone()[0]
 
 
+def _ozet(**alanlar) -> dict:
+    """Beklenen yutum ozeti: her sayac sifir, testin soyledikleri ustune yazilir."""
+    beklenen = {"files_seen": 0, "files_loaded": 0, "files_skipped": 0, "files_failed": 0,
+                "files_removed": 0, "events_loaded": 0, "parse_errors": 0, "failed_files": []}
+    beklenen.update(alanlar)
+    return beklenen
+
+
 def _columns(con, table: str) -> tuple[str, ...]:
     rows = con.execute(
         "SELECT column_name FROM information_schema.columns "
@@ -115,13 +123,8 @@ def test_first_ingest_loads_every_fixture_event(tmp_path: Path):
     assert files > 0 and events > 0 and errors > 0  # fikstur gercekten veri iceriyor
     con = wh.connect(tmp_path / "k.duckdb")
     ozet = wh.ingest_claude(con, FIXTURES)
-    assert ozet == {
-        "files_seen": files,
-        "files_loaded": files,
-        "files_skipped": 0,
-        "events_loaded": events,
-        "parse_errors": errors,
-    }
+    assert ozet == _ozet(files_seen=files, files_loaded=files,
+                         events_loaded=events, parse_errors=errors)
     assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events
     assert _scalar(con, "SELECT count(DISTINCT event_id) FROM raw_claude_events") == events
     con.close()
@@ -192,13 +195,7 @@ def test_second_ingest_skips_everything_unchanged(tmp_path: Path):
     con = wh.connect(tmp_path / "k.duckdb")
     wh.ingest_claude(con, FIXTURES)
     ikinci = wh.ingest_claude(con, FIXTURES)
-    assert ikinci == {
-        "files_seen": files,
-        "files_loaded": 0,
-        "files_skipped": files,
-        "events_loaded": 0,
-        "parse_errors": 0,
-    }
+    assert ikinci == _ozet(files_seen=files, files_skipped=files)
     assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events
     con.close()
 
@@ -277,15 +274,130 @@ def test_failed_load_rolls_back_rows_and_watermark(tmp_path: Path, monkeypatch):
     degisen.write_text(degisen.read_text(encoding="utf-8") + YENI_SATIR, encoding="utf-8")
     _touch(degisen)
 
-    monkeypatch.setattr(wh, "_RAW_EVENT_INSERT", "INSERT INTO raw_claude_events (yok) VALUES (?)")
-    with pytest.raises(duckdb.Error):
-        wh.ingest_claude(con, root)
+    monkeypatch.setattr(wh, "_RAW_EVENT_INSERT_HEAD",
+                        "INSERT INTO raw_claude_events (yok) VALUES ")
+    ozet = wh.ingest_claude(con, root)  # sayilir, firlatilmaz
     monkeypatch.undo()
 
+    assert ozet["files_failed"] == 1 and ozet["failed_files"] == [str(degisen.resolve())]
+    assert ozet["files_loaded"] == 0 and ozet["events_loaded"] == 0
     assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == onceki  # yarim yazim yok
     assert con.execute("SELECT count(*), sum(entries) FROM ingest_files").fetchone() == imza
     assert wh.ingest_claude(con, root)["files_loaded"] == 1  # duzelince tekrar denenebilir
     assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == onceki + 1
+    con.close()
+
+
+def test_one_unloadable_file_does_not_stop_the_rest(tmp_path: Path):
+    """Regresyon: BIGINT'e sigmayan tek satir butun yutumu oldurup sonraki dosyalari birakiyordu."""
+    root = _copy_fixtures(tmp_path)
+    files, events, errors = _parser_totals(root)
+    bozuk_dir = root / "-home-user-projeler-aaa-bozuk"  # tarama sirasinda hepsinden once
+    bozuk_dir.mkdir()
+    bozuk = bozuk_dir / "oturum-ffff6666.jsonl"
+    bozuk.write_text(
+        '{"uuid":"f-1","timestamp":"2026-08-17T09:00:00.000Z",'
+        '"usage":{"input_tokens":10000000000000000000000000}}\n',
+        encoding="utf-8",
+    )
+    con = wh.connect(tmp_path / "k.duckdb")
+
+    ozet = wh.ingest_claude(con, root)
+    assert ozet == _ozet(files_seen=files + 1, files_loaded=files, files_failed=1,
+                         failed_files=[str(bozuk.resolve())],
+                         events_loaded=events, parse_errors=errors)
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events  # digerleri yuklendi
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events WHERE source_file = ?",
+                   [str(bozuk.resolve())]) == 0
+    assert _scalar(con, "SELECT count(*) FROM ingest_files WHERE path = ?",
+                   [str(bozuk.resolve())]) == 0  # watermark yok: sonraki tur tekrar dener
+
+    tekrar = wh.ingest_claude(con, root)
+    assert tekrar["files_failed"] == 1 and tekrar["files_skipped"] == files
+    bozuk.write_text('{"uuid":"f-1","usage":{"input_tokens":3}}\n', encoding="utf-8")
+    _touch(bozuk)
+    assert wh.ingest_claude(con, root)["files_loaded"] == 1  # duzelince yuklenir
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events + 1
+    con.close()
+
+
+def test_deleted_source_file_loses_its_rows(tmp_path: Path):
+    """Regresyon: diskten silinen oturum dosyasinin satirlari ambarda sonsuza kadar kaliyordu."""
+    root = _copy_fixtures(tmp_path)
+    files, events, _ = _parser_totals(root)
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_claude(con, root)
+    silinen = root / ORNEK / "oturum-bbbb2222.jsonl"
+    silinen_olay = len(cs.iter_session_events(silinen)[0])
+    assert silinen_olay > 0
+    silinen.unlink()
+
+    ozet = wh.ingest_claude(con, root)
+    assert ozet["files_seen"] == files - 1 and ozet["files_removed"] == 1
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events WHERE source_file = ?",
+                   [str(silinen.resolve())]) == 0
+    assert _scalar(con, "SELECT count(*) FROM ingest_files WHERE path = ?",
+                   [str(silinen.resolve())]) == 0
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == events - silinen_olay
+    assert wh.ingest_claude(con, root)["files_removed"] == 0  # tekrar silinecek bir sey yok
+    con.close()
+
+
+def test_pruning_only_touches_the_root_being_scanned(tmp_path: Path):
+    """Baska bir kokten yuklenen satirlar ve okunamayan bir kok ambari bosaltmamali."""
+    a = _copy_fixtures(tmp_path)
+    b = tmp_path / "digeri" / "-home-user-projeler-baska"
+    b.mkdir(parents=True)
+    (b / "oturum-gggg7777.jsonl").write_text(
+        '{"uuid":"g-1","timestamp":"2026-08-17T09:00:00.000Z","usage":{"input_tokens":4}}\n',
+        encoding="utf-8",
+    )
+    _, a_olay, _ = _parser_totals(a)
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_claude(con, a)
+    wh.ingest_claude(con, tmp_path / "digeri")
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == a_olay + 1
+
+    assert wh.ingest_claude(con, tmp_path / "digeri")["files_removed"] == 0
+    assert wh.ingest_claude(con, tmp_path / "hic-yok")["files_removed"] == 0  # kok yok → dokunma
+    assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == a_olay + 1
+    con.close()
+
+
+def test_large_file_loads_in_chunks_without_losing_rows(tmp_path: Path):
+    """Toplu INSERT parcalara boluyor: parca sinirinda satir kaybi/kopyasi olmamali."""
+    sayi = 2 * wh._INSERT_CHUNK_ROWS + 7  # en az iki tam parca + artik
+    root = tmp_path / "projects" / "-home-user-projeler-buyuk"
+    root.mkdir(parents=True)
+    (root / "oturum-hhhh8888.jsonl").write_text("".join(
+        '{"uuid":"h-%d","timestamp":"2026-08-17T09:00:00.000Z",'
+        '"message":{"role":"assistant","model":"claude-opus-5",'
+        '"usage":{"input_tokens":%d,"output_tokens":1}}}\n' % (i, i)
+        for i in range(sayi)
+    ), encoding="utf-8")
+    con = wh.connect(tmp_path / "k.duckdb")
+
+    ozet = wh.ingest_claude(con, tmp_path / "projects")
+    assert ozet["events_loaded"] == sayi
+    toplam, tekil, girdi = con.execute(
+        "SELECT count(*), count(DISTINCT event_id), sum(input_tokens) FROM raw_claude_events"
+    ).fetchone()
+    assert (toplam, tekil, girdi) == (sayi, sayi, sayi * (sayi - 1) // 2)
+    con.close()
+
+
+def test_on_file_callback_reports_every_loaded_file(tmp_path: Path):
+    """Ilerleme geri cagrisi yalnizca gercekten yuklenen dosyalar icin, olay sayisiyla calisir."""
+    root = _copy_fixtures(tmp_path)
+    con = wh.connect(tmp_path / "k.duckdb")
+    gorulen: list[tuple[str, int]] = []
+    wh.ingest_claude(con, root, on_file=lambda path, olay: gorulen.append((path, olay)))
+    assert gorulen == [(str(p.resolve()), len(cs.iter_session_events(p)[0]))
+                       for p in cs.scan_projects_dir(root)]
+
+    gorulen.clear()
+    wh.ingest_claude(con, root, on_file=lambda path, olay: gorulen.append((path, olay)))
+    assert gorulen == []  # degismeyen dosya yuklenmez, bildirilmez
     con.close()
 
 
@@ -307,11 +419,9 @@ def test_watermark_key_does_not_depend_on_cwd(tmp_path: Path, monkeypatch):
 
 def test_missing_root_and_empty_root_are_noops(tmp_path: Path):
     con = wh.connect(tmp_path / "k.duckdb")
-    bos = {"files_seen": 0, "files_loaded": 0, "files_skipped": 0,
-           "events_loaded": 0, "parse_errors": 0}
-    assert wh.ingest_claude(con, tmp_path / "hic-yok") == bos
+    assert wh.ingest_claude(con, tmp_path / "hic-yok") == _ozet()
     (tmp_path / "bos").mkdir()
-    assert wh.ingest_claude(con, tmp_path / "bos") == bos
+    assert wh.ingest_claude(con, tmp_path / "bos") == _ozet()
     assert _scalar(con, "SELECT count(*) FROM raw_claude_events") == 0
     con.close()
 
@@ -390,6 +500,42 @@ def test_runlog_new_rows_appear_and_missing_file_empties_table(tmp_path: Path):
     p.unlink()
     assert wh.ingest_runlog(con, p) == {"rows_loaded": 0, "skipped_malformed": 0}
     assert _scalar(con, "SELECT count(*) FROM fact_runs") == 0
+    con.close()
+
+
+def test_runlog_load_failure_rolls_back_and_still_raises(tmp_path: Path, monkeypatch):
+    """Runlog yuklemesi dosya basina degildir: hata yutulmaz, cagirana (CLI) birakilir."""
+    p = tmp_path / "runlog.jsonl"
+    rl.append_run(p, _run(task="bir"))
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_runlog(con, p)
+
+    monkeypatch.setattr(wh, "_FACT_RUN_INSERT", "INSERT INTO fact_runs (yok) VALUES (?)")
+    with pytest.raises(duckdb.Error):
+        wh.ingest_runlog(con, p)
+    monkeypatch.undo()
+
+    assert _scalar(con, "SELECT count(*) FROM fact_runs") == 1  # DELETE de geri alindi
+    assert wh.ingest_runlog(con, p)["rows_loaded"] == 1
+    con.close()
+
+
+def test_runlog_non_finite_numbers_land_as_null(tmp_path: Path):
+    """Regresyon: NaN maliyet toplami zehirliyor, sonsuz sure int() ile yuklemeyi cokertiyordu."""
+    p = tmp_path / "runlog.jsonl"
+    p.write_text(
+        '{"run_id":"r-nan","ts":"2026-08-17T09:00:00+00:00","task":"t","status":"ok",'
+        '"cost_usd":NaN,"duration_ms":Infinity,"tokens_in":NaN}\n'
+        '{"run_id":"r-ok","ts":"2026-08-17T09:00:01+00:00","task":"t","status":"ok",'
+        '"cost_usd":0.25,"duration_ms":10,"tokens_in":5}\n',
+        encoding="utf-8",
+    )
+    con = wh.connect(tmp_path / "k.duckdb")
+    assert wh.ingest_runlog(con, p) == {"rows_loaded": 2, "skipped_malformed": 0}
+    assert con.execute(
+        "SELECT cost_usd, duration_ms, tokens_in FROM fact_runs WHERE run_id = 'r-nan'"
+    ).fetchone() == (None, None, 0)  # bilinmiyor; sifir maliyet uydurulmaz
+    assert _scalar(con, "SELECT sum(cost_usd) FROM fact_runs") == 0.25
     con.close()
 
 

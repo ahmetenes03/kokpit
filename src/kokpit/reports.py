@@ -16,6 +16,9 @@ Three conventions hold across all reports:
   not know, they are simply not priced and ``unknown_pricing`` says the total is short.
 * **Windows are whole UTC days**, ``days`` counting today: ``days=1`` is today only.
   Days without events are absent, not zero-filled.
+* **An event is counted once.** The same session file can sit under the scan root twice
+  (a backup copy, a synced folder), which would double every total; reports read through
+  ``_EVENTS``, which keeps one row per ``event_id``.
 """
 from __future__ import annotations
 
@@ -39,6 +42,13 @@ _PROJECT_BUCKET = f"COALESCE(NULLIF(project, ''), '{UNKNOWN_PROJECT}')"
 
 # ts IS NULL survives every window: an unreadable stamp is a fact, not a filter.
 _WINDOW = "(ts IS NULL OR ts >= date_trunc('day', now()) - to_days(CAST(? AS INTEGER) - 1))"
+
+# Read events through here, never from the raw table: a duplicated file (backup copy under
+# the scan root) must not double a bill. Lowest source_file wins so the pick is stable.
+_EVENTS = (
+    "(SELECT * FROM raw_claude_events "
+    "QUALIFY row_number() OVER (PARTITION BY event_id ORDER BY source_file) = 1)"
+)
 
 _GROUP_FIELDS = (
     "bucket", "model", "events",
@@ -71,7 +81,7 @@ def projects(con: duckdb.DuckDBPyConnection, since_days: int = 30) -> list[dict]
     """Per-project totals plus that project's distinct session count, most expensive first."""
     sessions = dict(con.execute(
         f"SELECT {_PROJECT_BUCKET} AS bucket, count(DISTINCT session_id) "
-        f"FROM raw_claude_events WHERE {_WINDOW} GROUP BY 1",
+        f"FROM {_EVENTS} WHERE {_WINDOW} GROUP BY 1",
         [_window_days(since_days)],
     ).fetchall())
     rows = [
@@ -149,7 +159,7 @@ def _event_groups(
         "COALESCE(sum(CASE WHEN cost_usd IS NULL THEN cache_read_tokens END), 0), "
         "COALESCE(sum(CASE WHEN cost_usd IS NULL THEN cache_write_tokens END), 0), "
         "count(*) FILTER (WHERE cost_usd IS NULL) "
-        f"FROM raw_claude_events WHERE {_WINDOW} GROUP BY 1, 2"
+        f"FROM {_EVENTS} WHERE {_WINDOW} GROUP BY 1, 2"
     )
     rows = con.execute(sql, [_window_days(days)]).fetchall()
     return [dict(zip(_GROUP_FIELDS, row)) for row in rows]
@@ -198,7 +208,13 @@ def _finish(
 
 
 def _cache_share(input_tokens: int, cache_read: int) -> float | None:
-    """Share of prompt tokens served from cache. None when there were no prompt tokens."""
+    """Share of prompt-side tokens read from cache: ``cache_read / (input + cache_read)``.
+
+    ``cache_write`` is **not** included, on either side of the fraction: writing the cache
+    is a separate, more expensive class, and folding it in would hide exactly the number
+    this column exists to show. None when the bucket had no prompt-side tokens at all.
+    Other tools count cache differently — see ``docs/kurulum-windows.md`` §5.
+    """
     prompt = input_tokens + cache_read
     return round(cache_read / prompt, 3) if prompt else None
 

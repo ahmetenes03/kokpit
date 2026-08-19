@@ -16,6 +16,7 @@ family key ("opus") should keep working when a new dated suffix appears. No matc
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 # The four billable token classes, in report order.
@@ -92,12 +93,19 @@ def estimate_cost(row_tokens: dict[str, Any], model: str) -> float | None:
 
 
 def _tokens(row_tokens: dict[str, Any], keys: tuple[str, ...]) -> int:
-    """First usable count among the alias keys; anything unusable counts as 0."""
+    """First usable count among the alias keys; anything unusable counts as 0.
+
+    Unusable includes NaN and infinity: ``int(nan)`` raises, and a non-finite count would
+    turn the whole estimate into ``nan`` — an unknown count must cost nothing, not poison
+    the bucket it lands in.
+    """
     if not isinstance(row_tokens, dict):
         return 0
     for key in keys:
         value = row_tokens.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if isinstance(value, float) and not math.isfinite(value):
             continue
         return int(value)
     return 0

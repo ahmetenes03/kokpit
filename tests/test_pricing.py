@@ -90,6 +90,15 @@ def test_estimate_treats_missing_and_unusable_counts_as_zero():
     assert pr.estimate_cost(None, "claude-opus-5") == 0.0  # dict bile degil → cokmez
 
 
+def test_estimate_treats_non_finite_counts_as_zero():
+    """Regresyon: int(nan) firlatiyor, int(inf) tasiyordu; sonsuz token bir sayim degildir."""
+    for bozuk in (float("nan"), float("inf"), float("-inf")):
+        assert pr.estimate_cost({"input_tokens": bozuk}, "claude-opus-5") == 0.0
+    karisik = pr.estimate_cost({"input_tokens": float("nan"), "output_tokens": MILYON},
+                               "claude-opus-5")
+    assert karisik == pytest.approx(pr.PRICES_USD_PER_MTOK["opus"]["output"])  # saglam kisim durur
+
+
 def test_estimate_is_none_when_the_model_is_unknown():
     dolu = {"input_tokens": MILYON, "output_tokens": MILYON}
     assert pr.estimate_cost(dolu, "gpt-9") is None

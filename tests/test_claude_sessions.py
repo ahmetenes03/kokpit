@@ -258,6 +258,25 @@ def test_weird_types_do_not_crash(tmp_path: Path):
     assert (e["input_tokens"], e["output_tokens"]) == (0, 0)
 
 
+def test_non_finite_numbers_are_unknown_not_a_crash(tmp_path: Path):
+    """Regresyon: JSON'un NaN/Infinity sozde-degerleri $nan maliyet ve OverflowError uretiyordu."""
+    p = tmp_path / "nan.jsonl"
+    p.write_text(
+        '{"uuid":"n-1","costUSD":NaN,"usage":{"input_tokens":5}}\n'
+        '{"uuid":"n-2","costUSD":Infinity,"usage":{"input_tokens":5}}\n'
+        '{"uuid":"n-3","costUSD":0.5,"usage":{"input_tokens":Infinity,'
+        '"output_tokens":NaN,"cache_read_input_tokens":"1e999"}}\n',
+        encoding="utf-8",
+    )
+    events, errors = cs.iter_session_events(p)
+    assert errors == 0 and len(events) == 3  # hicbiri dusmez
+    e = _by_id(events)
+    assert e["n-1"]["cost_usd"] is None and e["n-2"]["cost_usd"] is None  # fiyatlanmamis sayilir
+    assert e["n-3"]["cost_usd"] == 0.5
+    assert (e["n-3"]["input_tokens"], e["n-3"]["output_tokens"]) == (0, 0)
+    assert e["n-3"]["cache_read_tokens"] == 0  # sonsuza tasan metin de 0
+
+
 def test_unparseable_timestamp_kept_as_is(tmp_path: Path):
     p = tmp_path / "zaman.jsonl"
     p.write_text(

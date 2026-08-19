@@ -72,6 +72,9 @@ skipped_malformed    0
 ```
 
 `kokpit runs --since 7d` aynı kayıtları yeniden eskiye listeler; `[I]` = elle müdahale.
+Kayda serbest alan eklemek için `--meta KEY=VALUE` (tekrarlanabilir):
+`kokpit log --task "gece raporu" --meta kaynak=n8n --meta calisma=42`. Değerler metin
+olarak saklanır ve `meta` alanı JSONL'de kalır (ambara taşınmaz, bkz. SPEC).
 
 ### Yutum ve raporlar
 
@@ -86,6 +89,9 @@ claude    tests/fixtures/claude_projects
 
 İkinci çalıştırma `0 loaded, 3 unchanged` der: yutum artımlıdır, değişmeyen dosya açılmaz
 bile. `2 parse errors` fikstürlerdeki kasıtlı bozuk satırlardır — sayılır, asla çökmez.
+Yüklenen her dosya stderr'e bir satır düşer (`yükleniyor: <dosya> (<n> events)`); veritabanının
+reddettiği dosya `yüklenemedi: <yol>` ile bildirilir ve **yalnızca o dosya** atlanır, kaynaktan
+silinmiş dosyaların satırları da bu sırada ambardan düşer.
 
 ```
 $ kokpit report daily
@@ -133,4 +139,4 @@ sayılmaz, fiyatlanmaz ve `+?` ile bildirilir.
 - `AGENTS.md` — bu depoda çalışacak ajanlar için kurallar
 - `SPEC.md` — kapsam ve hedef-dışı listesi; `CHANGELOG.md` — sürüm geçmişi
 
-Testler: `python -m pytest -q` (96 test). Yeşil değilse özellik "bitti" sayılmaz.
+Testler: `python -m pytest -q` (134 test). Yeşil değilse özellik "bitti" sayılmaz.

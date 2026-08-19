@@ -62,6 +62,28 @@ size)` aynıysa dosya açılmaz bile; değiştiyse `DELETE ... WHERE source_file
 yazılmış dosya bırakır. Runlog'da watermark yok — küçük ve yalnızca eklendiği için
 truncate+insert hem daha ucuz hem doğası gereği idempotent.
 
+**Bir bozuk dosya bir dosyadır.** Veritabanının reddettiği bir satır (BIGINT'e sığmayan
+token sayısı gibi) yalnızca kendi dosyasının işlemini geri alır: `files_failed` sayacına
+yazılır, döngü devam eder, watermark yerinde kalır — yani sonraki `ingest` o dosyayı
+tekrar dener ve ağacın geri kalanı bu arada güncel kalır. Aksi hâlde tek satır bütün
+yutumu durdurup watermark'ı dondururdu.
+
+**Ambar diski takip eder.** Tarama kökünden kaybolan bir oturum dosyasının satırları
+yutumun sonunda silinir (`files_removed`). Silme *yol önekiyle* sınırlıdır: başka bir
+kökten yüklenmiş satırlar bu çalışmanın işi değildir ve listelenemeyen bir kök (yanlış
+yazılmış `KOKPIT_CLAUDE_DIR`) hiçbir şey silmez — yanlış bir yol ambarı boşaltmamalı.
+
+**Aynı olay iki dosyada olabilir.** Kök altına düşen bir yedek/senkron kopyası aynı
+`event_id`'leri ikinci kez getirir. Ambar ikisini de saklar (dosyalar gerçekten oradadır),
+ama raporlar olayları `event_id` başına tek satıra indiren bir görünümden okur
+(`reports._EVENTS`), yani kopyalanmış bir klasör faturayı ikiye katlamaz.
+
+**Toplu INSERT.** Olaylar tek tek değil, 500'lük çok-satırlı `VALUES` deyimleriyle
+yüklenir: `executemany` satır başına bir tur atıyordu (~1.2k satır/s), bu biçim ~5k
+satır/s veriyor. Bağımlılık yok, parametre bağlama aynı; sadece deyim sayısı azaldı.
+İlerleme çıktısı ambarın işi değil: `ingest_claude` yüklediği her dosya için verilen
+`on_file` geri çağrısını çağırır, yazdıran taraf CLI'dır.
+
 **Zaman damgaları: TRY_CAST.** Ayrıştırıcı ISO metnini UTC'ye normalize eder ama
 okuyamadığını olduğu gibi bırakır; ambar `TRY_CAST(? AS TIMESTAMPTZ)` ile yükler, yani
 çözülemeyen damga yükü düşürmez, `NULL` olur. Raporlarda pencere koşulu bilerek
@@ -74,8 +96,9 @@ taşımak için `pytz` ister; kokpit onu bağımlılık listesine almaz. Bu yüz
 `ts`'yi doğrudan seçmez: `strftime(ts, '%Y-%m-%d')`, `ts::VARCHAR` veya `epoch(ts)`
 kullanılır. Yan fayda: rapor satırları hiç dönüşüm gerekmeden JSON'a serileşir.
 
-**Maliyet dürüstlüğü.** `costUSD` yalnızca gerçek bir sayıysa kabul edilir (`"0.02"` metni
-ya da `null` "bilinmiyor"dur). Kayıtlı ve tahmini maliyet ayrı birikeçlerde toplanır ve
+**Maliyet dürüstlüğü.** `costUSD` yalnızca gerçek, **sonlu** bir sayıysa kabul edilir
+(`"0.02"` metni, `true`, `NaN`/`Infinity` ya da `null` "bilinmiyor"dur; JSON ayrıştırıcısı
+`NaN` sözcüğünü kabul ettiği için bu gerçek bir olasılıktır). Kayıtlı ve tahmini maliyet ayrı birikeçlerde toplanır ve
 raporda ayrı alanlar olarak çıkar; ekranda `~` tahmin karışımını, `+?` fiyatlanamayan bir
 kısım olduğunu bildirir. Tabloda olmayan model **sıfır sayılmaz**; fiyatlanmaz ve toplamın
 eksik olduğu açıkça söylenir.
@@ -88,7 +111,7 @@ fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
 
 ## Test stratejisi
 
-- Kaynak modül başına bir test modülü; toplam 96 test (`python -m pytest -q`).
+- Kaynak modül başına bir test modülü; toplam 134 test (`python -m pytest -q`).
 - Fikstürler `tests/fixtures/claude_projects/` altında **sentetiktir** — depoda asla gerçek
   kullanıcı verisi bulunmaz. Kasten düşmancadır: yarım kesilmiş JSON satırı, nesne olmayan
   geçerli JSON, metin `costUSD`, `usage: null`, boş `usage`, uuid'siz girdi, naive ve
@@ -104,10 +127,12 @@ fiyat tablosu ise elle düzenlenen ve testlenen Python verisidir.
 - **Şema göçü yok.** `EVENT_FIELDS` büyürse mevcut `kokpit.duckdb` eski sütunlarıyla kalır;
   çözüm şimdilik dosyayı silip yeniden yutmaktır. Kaynaklar salt-okunur olduğu için bu
   veri kaybı değildir, sadece zaman kaybıdır.
-- **Silinen kaynak dosyalar kalır.** Diskten silinen bir oturum dosyasının satırları ambarda
-  durur; henüz vacuum adımı yok.
 - **Aynı tik + aynı boyut.** Bir dosya aynı mtime tiki içinde aynı boyuta yeniden yazılırsa
   değişmemiş görünür. Pratikte nadir; farkındalıkla kabul edilmiş bir ödünç.
+- **Runlog yüklemesi ya hep ya hiç.** `ingest_runlog` dosya başına değil satır kümesi
+  bazında çalışır; veritabanı bir satırı reddederse (ör. BIGINT'e sığmayan `tokens_in`)
+  işlem geri alınır ve hata CLI'ya çıkar — kullanıcı `kokpit: database error: ...` görür,
+  yarım yükleme olmaz. Oturum dosyalarındaki gibi tek satırlık izolasyon burada yok.
 - **Codex/Hermes ayrıştırıcıları yok.** SPEC'te "stub + TODO" deniyor; şu an modül bile yok,
   yalnızca bu satır TODO görevi görüyor.
 - **`meta` alanı ambarda yok.** `RunRecord.meta` serbest biçimli sözlük olduğu için

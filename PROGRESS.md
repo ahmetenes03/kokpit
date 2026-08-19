@@ -28,3 +28,11 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
   CLI: ingest + report daily|models|projects|runs (--json). 96 test yeşil.
 - Uçtan uca duman: fikstürlerle ingest→rapor zinciri çalışıyor; cache_share ~%99 (gerçekçi!).
 - Sıradaki: M5 docs + bağımsız çekişmeli inceleme + gece raporu/teslim paketi.
+
+## 02:3x UTC — Dilim 5 (M5) — Docs (Opus) + çekişmeli inceleme (taze Opus) + düzeltmeler (Opus), Fable doğrulama
+- Docs: README, AGENTS.md, kurulum-windows (ccusage mutabakatı ölçülerek yazıldı), mimari, CHANGELOG.
+- İnceleme: 3 HIGH (cp1252 çökmesi!, bozuk runlog değerleri, bool-maliyet), 6 MEDIUM (dosya-başına izolasyon,
+  duckdb.Error, çapraz-dosya dedupe+vacuum, yavaş insert ~3.9x hızlandı, NaN maliyet, boş env var) — hepsi
+  düzeltildi + her birine regresyon testi; 17/17 mutasyon yakalandı. 134 test yeşil (-W error dahil).
+- Fable bağımsız probe: cp1252 pipe çökmüyor; yedek-klasör kopyası çift saymıyor (8 event sabit).
+- Sıradaki: B1 demo veri üreteci, B2 dogfood runlog, B3 gece raporu + zip teslim.

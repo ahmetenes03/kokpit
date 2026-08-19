@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta, timezone
@@ -40,7 +41,7 @@ def append_run(path: Path, record: RunRecord) -> str:
     """Append a record; returns run_id. Creates parent dirs on demand."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+        f.write(json.dumps(asdict(record), ensure_ascii=True) + "\n")
     return record.run_id
 
 
@@ -70,20 +71,38 @@ def read_runs(path: Path, since: datetime | None = None) -> tuple[list[dict], in
 
 
 def parse_since(expr: str, now: datetime | None = None) -> datetime:
-    """'7d' | '24h' | '90m' → aware UTC datetime."""
+    """'7d' | '24h' | '90m' → aware UTC datetime.
+
+    Only a positive count of one unit is accepted: ``0d`` and ``-1d`` name no window, and
+    a count so large that the resulting instant leaves the calendar is an error with the
+    same friendly text rather than an ``OverflowError`` traceback.
+    """
     now = now or datetime.now(timezone.utc)
     expr = expr.strip().lower()
     units = {"d": "days", "h": "hours", "m": "minutes"}
-    if expr and expr[-1] in units and expr[:-1].isdigit():
-        return now - timedelta(**{units[expr[-1]]: int(expr[:-1])})
-    raise ValueError(f"unparseable --since value: {expr!r} (use e.g. 7d, 24h, 90m)")
+    count = expr[:-1]
+    if expr and expr[-1] in units and count.isascii() and count.isdigit():
+        try:
+            amount = int(count)  # a digit string can still be too long to convert
+            if amount > 0:
+                return now - timedelta(**{units[expr[-1]]: amount})
+        except (OverflowError, ValueError):
+            raise ValueError(f"--since window is out of range: {_quoted(expr)}") from None
+    raise ValueError(
+        f"unusable --since value: {_quoted(expr)} (use a positive count: 7d, 24h, 90m)")
+
+
+def _quoted(expr: str) -> str:
+    """Echo the user's value back, capped: an error line is not a place for a page of digits."""
+    return repr(expr if len(expr) <= 40 else expr[:37] + "...")
 
 
 def summarize(rows: list[dict]) -> dict[str, Any]:
+    """Aggregate whatever the runlog holds. Values that drifted off-type never crash the sum."""
     n = len(rows)
     ok = sum(1 for r in rows if r.get("status") == "ok")
     interventions = sum(1 for r in rows if r.get("intervention"))
-    costs = [r["cost_usd"] for r in rows if isinstance(r.get("cost_usd"), (int, float))]
+    costs = [c for c in (as_cost(r.get("cost_usd")) for r in rows) if c is not None]
     total_cost = round(sum(costs), 4)
     return {
         "runs": n,
@@ -93,8 +112,44 @@ def summarize(rows: list[dict]) -> dict[str, Any]:
         "total_cost_usd": total_cost,
         "cost_per_ok_run": round(total_cost / ok, 4) if ok and costs else None,
         "runs_with_cost": len(costs),
-        "tokens_in": sum(int(r.get("tokens_in") or 0) for r in rows),
-        "tokens_out": sum(int(r.get("tokens_out") or 0) for r in rows),
-        "cache_read": sum(int(r.get("cache_read") or 0) for r in rows),
-        "cache_write": sum(int(r.get("cache_write") or 0) for r in rows),
+        "tokens_in": sum(as_count(r.get("tokens_in")) for r in rows),
+        "tokens_out": sum(as_count(r.get("tokens_out")) for r in rows),
+        "cache_read": sum(as_count(r.get("cache_read")) for r in rows),
+        "cache_write": sum(as_count(r.get("cache_write")) for r in rows),
     }
+
+
+def as_count(value: Any) -> int:
+    """Any drifted token count → int: numbers and numeric text count, everything else is 0.
+
+    ``True`` is not 1 here: a boolean in a token field is corruption, not a count of one.
+    NaN/infinity are unusable as counts, so they collapse to 0 like any other junk.
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else 0
+    if isinstance(value, str):
+        try:
+            parsed = float(value.strip())
+        except ValueError:
+            return 0
+        return int(parsed) if math.isfinite(parsed) else 0
+    return 0
+
+
+def as_cost(value: Any) -> float | None:
+    """Recorded cost only when it is a real, finite number; anything else stays unknown.
+
+    Same rule as the warehouse and the session parser: ``True`` is not $1.00, ``"0.50"``
+    is text (unknown, never mixed into a recorded total), and NaN/infinity are not money.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        cost = float(value)
+    except OverflowError:  # an int too large for a float is not a price either
+        return None
+    return cost if math.isfinite(cost) else None

@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import duckdb
+
 from . import reports as rp
 from . import runlog as rl
 from . import warehouse as wh
@@ -28,6 +30,7 @@ def _cmd_log(args: argparse.Namespace) -> int:
         cost_usd=args.cost,
         intervention=args.intervention,
         error=args.error,
+        meta=_parse_meta(args.meta),
     )
     run_id = rl.append_run(runlog_path(), rec)
     print(run_id)
@@ -39,16 +42,18 @@ def _cmd_runs(args: argparse.Namespace) -> int:
     rows, skipped = rl.read_runs(runlog_path(), since=since)
     rows = rows[::-1]  # newest first
     if args.json:
-        print(json.dumps({"runs": rows, "skipped_malformed": skipped}, ensure_ascii=False, indent=2))
+        print(json.dumps({"runs": rows, "skipped_malformed": skipped},
+                         ensure_ascii=True, indent=2))
         return 0
     if not rows:
         print("(no runs)" + (f"  [skipped malformed: {skipped}]" if skipped else ""))
         return 0
     for r in rows:
-        cost = f"${r['cost_usd']:.4f}" if isinstance(r.get("cost_usd"), (int, float)) else "-"
+        cost = rl.as_cost(r.get("cost_usd"))
         flag = " [I]" if r.get("intervention") else ""
-        print(f"{r.get('ts','?')[:19]}  {r.get('status','?'):7}  {cost:>9}  "
-              f"{r.get('agent','')or'-':12}  {r.get('task','')[:60]}{flag}")
+        print(f"{_text(r.get('ts')) or '?':19.19}  {_text(r.get('status')) or '?':7.7}  "
+              f"{f'${cost:.4f}' if cost is not None else '-':>9}  "
+              f"{_text(r.get('agent')) or '-':12.12}  {_text(r.get('task'))[:60]}{flag}")
     if skipped:
         print(f"[skipped malformed lines: {skipped}]", file=sys.stderr)
     return 0
@@ -60,10 +65,10 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     s = rl.summarize(rows)
     s["skipped_malformed"] = skipped
     if args.json:
-        print(json.dumps(s, ensure_ascii=False, indent=2))
+        print(json.dumps(s, ensure_ascii=True, indent=2))
     else:
         for k, v in s.items():
-            print(f"{k:20} {v}")
+            print(f"{k:20} {_sanitize(str(v))}")  # sayilar aynen; 0 ile None ayirt edilir
     return 0
 
 
@@ -73,12 +78,14 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     con = wh.connect(db)
     try:
         runs = wh.ingest_runlog(con, runlog_path())
-        claude = wh.ingest_claude(con, root)
+        claude = wh.ingest_claude(con, root, on_file=_loading_line)
     finally:
         con.close()
+    for path in claude["failed_files"]:  # stderr: the summary says how many, this says which
+        print(f"yüklenemedi: {_sanitize(path)}", file=sys.stderr)
     summary = {"db": str(db), "claude_dir": str(root), "runlog": runs, "claude": claude}
     if args.json:
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        print(json.dumps(summary, ensure_ascii=True, indent=2))
         return 0
     print(f"db        {db}")
     print(f"runlog    {runs['rows_loaded']} runs"
@@ -87,7 +94,16 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     print(f"          {claude['files_seen']} files seen, {claude['files_loaded']} loaded, "
           f"{claude['files_skipped']} unchanged")
     print(f"          {claude['events_loaded']} events, {claude['parse_errors']} parse errors")
+    if claude["files_failed"]:
+        print(f"          {claude['files_failed']} files failed (listed on stderr)")
+    if claude["files_removed"]:
+        print(f"          {claude['files_removed']} deleted files pruned")
     return 0
+
+
+def _loading_line(source_file: str, events: int) -> None:
+    """Per-file progress on stderr, so `kokpit ingest --json | ...` stays machine-readable."""
+    print(f"yükleniyor: {_sanitize(Path(source_file).name)} ({events} events)", file=sys.stderr)
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -99,10 +115,10 @@ def _cmd_report(args: argparse.Namespace) -> int:
         con.close()
     if args.json:
         print(json.dumps({"report": args.what, "days": days, "rows": rows},
-                         ensure_ascii=False, indent=2))
+                         ensure_ascii=True, indent=2))
         return 0
     if not rows:
-        print("(no data - run `kokpit ingest` first?)")  # ASCII: Windows konsolu cp1252 olabilir
+        print("(no data - run `kokpit ingest` first?)")
         return 0
     _print_table(rows, _TEXT_COLUMNS.get(args.what))
     if any(r.get("estimated_cost") or r.get("unknown_pricing") for r in rows):
@@ -165,7 +181,34 @@ def _cell(value: Any) -> str:
         return f"{value:.6f}".rstrip("0").rstrip(".")
     if isinstance(value, int):
         return f"{value:,}"
-    return str(value)
+    return _sanitize(str(value))
+
+
+# Control characters are stripped from every text cell: a project or task name is data, and
+# data must not move the cursor, clear the screen or colour the output. Tab survives (it is
+# whitespace, not an escape), DEL and everything below space become '?'.
+_CONTROL_CHARS = {code: "?" for code in range(0x20) if code != 0x09}
+_CONTROL_CHARS[0x7F] = "?"
+
+
+def _sanitize(text: str) -> str:
+    return text.translate(_CONTROL_CHARS)
+
+
+def _text(value: Any) -> str:
+    """Any drifted field → safe display text; None and missing become ''."""
+    return _sanitize(str(value or ""))
+
+
+def _parse_meta(items: list[str] | None) -> dict[str, str]:
+    """``--meta KEY=VALUE`` pairs → RunRecord.meta. Values stay text; kokpit guesses no types."""
+    meta: dict[str, str] = {}
+    for item in items or []:
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip():
+            raise ValueError(f"--meta expects KEY=VALUE, got {item!r}")
+        meta[key.strip()] = value
+    return meta
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -185,6 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
     lg.add_argument("--cost", type=float, default=None)
     lg.add_argument("--intervention", action="store_true")
     lg.add_argument("--error", default="")
+    lg.add_argument("--meta", action="append", metavar="KEY=VALUE", default=None,
+                    help="extra field on this record, repeatable (values stay text)")
     lg.set_defaults(func=_cmd_log)
 
     rn = sub.add_parser("runs", help="list runs, newest first")
@@ -213,12 +258,36 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _use_utf8_output() -> None:
+    """Print UTF-8 whatever the console claims to be.
+
+    Project names, models and task texts come from data, so the output is not ASCII —
+    and on Windows a redirected/piped stdout is cp1252, where one Turkish letter is a
+    UnicodeEncodeError mid-report. UTF-8 with ``backslashreplace`` keeps the process
+    alive and the text legible even if the terminal cannot render every glyph. Streams
+    that cannot be reconfigured (a plain object in a test, an already detached stream)
+    are left as they are.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    _use_utf8_output()
     try:
         return args.func(args)
     except BrokenPipeError:
         return 0  # `kokpit ... | head` kesintisi hata değildir
+    except duckdb.Error as e:
+        print(f"kokpit: database error: {' '.join(str(e).split())} -- is another kokpit or DB "
+              "process holding the lock, or is the db file stale? close the other process, or "
+              "delete the db file (~/.kokpit/kokpit.duckdb, or $KOKPIT_HOME) and re-ingest",
+              file=sys.stderr)
+        return 2
     except (ValueError, OSError) as e:
         print(f"kokpit: error: {e}", file=sys.stderr)
         return 2

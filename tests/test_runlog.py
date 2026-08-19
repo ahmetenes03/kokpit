@@ -84,3 +84,60 @@ def test_summarize_rates_and_costs(tmp_path: Path):
 def test_summarize_empty():
     s = rl.summarize([])
     assert s["runs"] == 0 and s["success_rate"] is None
+
+
+def test_summarize_survives_drifted_token_types():
+    """Regresyon: list/str/dict token degerlerinde int() cagrisi ozeti cokertiyordu."""
+    rows = [
+        {"status": "ok", "tokens_in": [1, 2], "tokens_out": "abc", "cache_read": {"a": 1},
+         "cache_write": None},
+        {"status": "ok", "tokens_in": "250", "tokens_out": 5.9, "cache_read": True,
+         "cache_write": 7},
+    ]
+    s = rl.summarize(rows)
+    assert s["runs"] == 2
+    assert s["tokens_in"] == 250        # "250" sayilir, [1, 2] sayilmaz
+    assert s["tokens_out"] == 5          # 5.9 kirpilir, "abc" 0
+    assert s["cache_read"] == 0          # True bir sayim degildir
+    assert s["cache_write"] == 7
+
+
+def test_summarize_counts_only_real_numbers_as_cost():
+    """Regresyon: True maliyet olarak 1.0 sayiliyordu; metin maliyet ise 'bilinmiyor'dur."""
+    rows = [{"status": "ok", "cost_usd": 0.25},
+            {"status": "ok", "cost_usd": True},
+            {"status": "ok", "cost_usd": "0.50"}]
+    s = rl.summarize(rows)
+    assert s["total_cost_usd"] == 0.25 and s["runs_with_cost"] == 1
+
+
+def test_summarize_ignores_non_finite_cost():
+    """NaN/sonsuz maliyet bir sayi degildir: toplami $nan yapmaz, bilinmeyen kalir."""
+    rows = [{"status": "ok", "cost_usd": 0.25},
+            {"status": "ok", "cost_usd": float("nan")},
+            {"status": "ok", "cost_usd": float("inf")},
+            {"status": "ok", "cost_usd": 10 ** 400}]  # float'a sigmayan int
+    s = rl.summarize(rows)
+    assert s["total_cost_usd"] == 0.25 and s["runs_with_cost"] == 1
+    assert s["cost_per_ok_run"] == 0.0625
+
+
+def test_as_cost_and_as_count_rules():
+    assert rl.as_cost(0.5) == 0.5 and rl.as_cost(2) == 2.0
+    assert [rl.as_cost(v) for v in (True, "0.5", None, float("nan"), float("-inf"))] == [None] * 5
+    assert [rl.as_count(v) for v in (7, 7.9, "7", " 7 ")] == [7, 7, 7, 7]
+    assert [rl.as_count(v) for v in (True, None, "x", [1], float("nan"))] == [0] * 5
+
+
+def test_parse_since_rejects_empty_and_absurd_windows():
+    """Regresyon: '0d' sessizce simdi'yi veriyordu, buyuk sayilar OverflowError firlatiyordu."""
+    now = datetime(2026, 8, 19, 12, 0, tzinfo=timezone.utc)
+    # son deger: Arap-Hint rakami, isdigit() True ama int() icin gecerli degil
+    for bozuk in ("0d", "0h", "-1d", "7 d", "d", "", "9999999999999d", "99999999d", "٢d",
+                  "9" * 5000 + "d"):  # int() 4300 haneden sonra kendisi ValueError atar
+        with pytest.raises(ValueError):
+            rl.parse_since(bozuk, now)
+    assert rl.parse_since("1d", now) == now - timedelta(days=1)
+    with pytest.raises(ValueError) as hata:  # hata satiri kullanicinin girdisini kirpar
+        rl.parse_since("9" * 5000 + "d", now)
+    assert len(str(hata.value)) < 120

@@ -21,6 +21,6 @@
   },
   "M5_docs_review": {
     "desc": "README/AGENTS/kurulum docs + adversarial review findings addressed",
-    "status": "failing"
+    "status": "passing"
   }
 }

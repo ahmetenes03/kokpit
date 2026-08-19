@@ -55,6 +55,15 @@ claude    C:\Users\<ad>\.claude\projects
 artımlıdır — dosyanın `(mtime, boyut)` ikilisi değişmediyse dosya açılmaz bile. Birkaç
 `parse errors` normaldir (yarım yazılmış son satır, şema değişikliği); sayılır, çökmez.
 
+Yüklenen her dosya için **stderr**'e bir ilerleme satırı düşer
+(`yükleniyor: oturum-xxxx.jsonl (37 events)`), yani `kokpit ingest --json > ozet.json`
+yaparken bile ekranda ilerlemeyi görürsün. Veritabanının kabul etmediği bir dosya varsa
+(ör. bir satırdaki token sayısı BIGINT'e sığmıyorsa) yalnızca **o dosya** atlanır:
+`yüklenemedi: <yol>` satırı stderr'e yazılır, özete `N files failed` eklenir, kalan
+dosyalar normal yüklenir ve o dosya bir sonraki `ingest`'te tekrar denenir. Kaynaktan
+silinmiş oturum dosyalarının satırları da bu sırada ambardan düşer
+(`N deleted files pruned`) — sayılar diskteki gerçeği takip eder.
+
 Claude Code'u standart dışı bir yere kurduysan yolu ver:
 
 ```powershell
@@ -119,7 +128,12 @@ Tutmaması **beklenir**; ikisi farklı soruları cevaplıyor. Başlıca dört se
    civarındaki oturumlar bir gün kayar. Adil karşılaştırma için ccusage'a `-z UTC` ver.
 
 Bunların üstüne **cache token baskınlığı** gelir: gerçek Claude Code kullanımında
-token'ların ~%99'u cache okumasıdır (`cache_share` sütunu bunu gösterir). Cache okuması
+token'ların ~%99'u cache okumasıdır. `cache_share` sütunu tam olarak şudur:
+`cache_read / (input + cache_read)` — yani *istem tarafındaki* token'ların ne kadarının
+cache'ten okunduğu; `cache_write` bu orana **hiç** girmez (ne pay ne payda). ccusage'ın
+cache muhasebesi farklıdır: cache yazma ve okumayı kendi toplamlarında başka türlü
+gruplar ve `--mode calculate` ile hepsini yeniden fiyatlar, dolayısıyla oradaki cache
+sayılarıyla bu sütunu birebir karşılaştırma. Cache okuması
 input fiyatının onda birinden fiyatlanır, ama hacmi o kadar büyüktür ki faturayı o belirler
 — dolayısıyla iki aracın cache muhasebesindeki küçük bir fark toplamda gözle görülür
 bir sapma yaratır. Beklenti "aynı sayı" değil, **aynı büyüklük mertebesi ve aynı trend**.
@@ -132,6 +146,7 @@ bir sapma yaratır. Beklenti "aynı sayı" değil, **aynı büyüklük mertebesi
 | `(no data - run kokpit ingest first?)` | Ambar boş. Önce `kokpit ingest`, sonra rapor. |
 | Rapor boş ama yutum olay saydı | Pencere dar olabilir: `--days 90` dene. Tarihi okunamayan satırlar `unknown-date` kovasında görünür, kaybolmaz. |
 | `kokpit: error: days must be >= 1` | `--days` en az 1 olmalı; bugün = `--days 1`. |
-| `kokpit: error: unparseable --since value` | `--since` biçimi `7d`, `24h`, `90m`. |
-| Konsolda bozuk karakter | Kokpit çıktısı ASCII'dir; sorun kabuk kodlamasındadır. `chcp 65001` ya da Windows Terminal kullan. |
+| `kokpit: error: unusable --since value` | `--since` biçimi pozitif bir sayı + birim: `7d`, `24h`, `90m`. `0d` ve `-1d` bir pencere tanımlamaz. |
+| `kokpit: database error: ...` | Ambar dosyası açılamadı: başka bir `kokpit`/DuckDB süreci dosyayı kilitliyor olabilir (onu kapat), ya da dosya bozuk/eski şemadadır — `%USERPROFILE%\.kokpit\kokpit.duckdb` dosyasını silip `kokpit ingest` ile yeniden kur (kaynaklar salt-okunur, veri kaybı olmaz). |
+| Konsolda bozuk karakter | Kokpit çıktısı **UTF-8**'dir (veriden gelen proje/model/görev adları ASCII olmayabilir); kokpit başlarken stdout/stderr'i UTF-8'e alır ve kodlanamayan karakteri `\xNN` biçiminde yazar — yani çökmez, sadece görüntü bozulur. Düzgün görünmesi için `chcp 65001` ya da Windows Terminal kullan. `--json` çıktısı her zaman saf ASCII'dir (Türkçe harfler `\uXXXX` kaçışlarıyla), yani her kabuğa güvenle yönlendirilebilir. |
 | Sayılar bir günden sonra hiç değişmiyor | Aynı tik içinde aynı boyuta yeniden yazılan bir dosya "değişmemiş" görünür. `kokpit ingest` yeniden çalıştır; ısrar ederse `kokpit.duckdb` dosyasını silip yeniden yut (veri kaynağı salt-okunur, kayıp olmaz). |

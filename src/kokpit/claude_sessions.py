@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -156,24 +157,40 @@ def _normalize_ts(value: Any) -> str:
 
 
 def _as_int(value: Any) -> int:
-    """Token counts arrive as int, occasionally as numeric str; anything else → 0."""
+    """Token counts arrive as int, occasionally as numeric str; anything else → 0.
+
+    JSON has no NaN, but ``json`` accepts the ``NaN``/``Infinity`` literals anyway, and
+    ``int(inf)`` raises ``OverflowError`` — which this module promises never to do. A
+    non-finite count is junk, so it counts as 0.
+    """
     if isinstance(value, bool):
         return 0
-    if isinstance(value, (int, float)):
-        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else 0
     if isinstance(value, str):
         try:
-            return int(float(value.strip()))
+            parsed = float(value.strip())
         except ValueError:
             return 0
+        return int(parsed) if math.isfinite(parsed) else 0
     return 0
 
 
 def _as_cost(value: Any) -> float | None:
-    """costUSD only when the source recorded a real number; anything else stays unknown."""
+    """costUSD only when the source recorded a real, finite number; anything else is unknown.
+
+    ``NaN``/``Infinity`` would poison every sum downstream and render as ``$nan`` (and as
+    invalid strict JSON), so they are unknown cost, not recorded cost.
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        cost = float(value)
+    except OverflowError:  # an int too large for a float is not a price
+        return None
+    return cost if math.isfinite(cost) else None
 
 
 def _as_str(value: Any) -> str:

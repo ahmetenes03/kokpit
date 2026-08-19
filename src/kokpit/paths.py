@@ -6,8 +6,12 @@ from pathlib import Path
 
 
 def kokpit_home() -> Path:
-    """Kokpit's own data directory (runlog, duckdb). Created on demand."""
-    home = Path(os.environ.get("KOKPIT_HOME", Path.home() / ".kokpit"))
+    """Kokpit's own data directory (runlog, duckdb). Created on demand.
+
+    An *empty* KOKPIT_HOME means "unset", not "the current directory": a shell that
+    exports the variable without a value must not scatter kokpit's files into cwd.
+    """
+    home = Path(os.environ.get("KOKPIT_HOME") or Path.home() / ".kokpit")
     home.mkdir(parents=True, exist_ok=True)
     return home
 
@@ -21,5 +25,8 @@ def db_path() -> Path:
 
 
 def claude_projects_dir() -> Path:
-    """Where Claude Code stores session JSONL files. Read-only source."""
-    return Path(os.environ.get("KOKPIT_CLAUDE_DIR", Path.home() / ".claude" / "projects"))
+    """Where Claude Code stores session JSONL files. Read-only source.
+
+    Empty means unset here too, otherwise ``KOKPIT_CLAUDE_DIR=`` would silently scan cwd.
+    """
+    return Path(os.environ.get("KOKPIT_CLAUDE_DIR") or Path.home() / ".claude" / "projects")

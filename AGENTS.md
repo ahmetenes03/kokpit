@@ -23,7 +23,7 @@ Tests mirror modules one-to-one in `tests/`; synthetic session fixtures live in
 
 ```bash
 pip install -e ".[dev]"          # editable install + pytest
-python -m pytest -q              # 96 tests, must be green before anything is "done"
+python -m pytest -q              # 134 tests, must be green before anything is "done"
 
 # end-to-end smoke against fixtures, isolated from real data:
 export KOKPIT_HOME=/tmp/kokpit-smoke
@@ -54,8 +54,10 @@ Always export `KOKPIT_HOME` before running the CLI in a sandbox: the default wri
    `KOKPIT_HOME`: `runlog.jsonl` and `kokpit.duckdb`.
 7. **Schema follows the contract.** Warehouse DDL is derived from `EVENT_FIELDS`; adding
    a parser field without a declared type must fail loudly at import, not silently drop.
-8. **Windows-first paths, OS-agnostic code.** `pathlib` everywhere; ASCII-only CLI output
-   (the owner's console may be cp1252).
+8. **Windows-first paths, OS-agnostic code.** `pathlib` everywhere. CLI output is UTF-8:
+   `main()` reconfigures stdout/stderr with `errors="backslashreplace"` because the owner's
+   console may be cp1252 and project/model/task names come from data. `--json` stays pure
+   ASCII (`ensure_ascii=True`), so a redirected report survives any code page.
 
 ## Process discipline
 

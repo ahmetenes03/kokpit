@@ -8,6 +8,41 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
 ### Eklendi
 - Dokümantasyon: `README.md`, `AGENTS.md`, `docs/kurulum-windows.md`, `docs/mimari.md`,
   bu dosya.
+- `kokpit log --meta KEY=VALUE` (tekrarlanabilir): `RunRecord.meta` artık CLI'dan
+  doldurulabiliyor; değerler metin olarak saklanır, alan JSONL'de kalır.
+- `kokpit ingest` yüklediği her dosya için stderr'e ilerleme satırı yazıyor
+  (`yükleniyor: <dosya> (<n> events)`), yükleyemediklerini `yüklenemedi: <yol>` ile
+  bildiriyor; özet `files_failed` / `failed_files` / `files_removed` taşıyor.
+
+### Düzeltildi
+- **cp1252 konsolunda çökme:** CLI başlarken stdout/stderr'i UTF-8 +
+  `backslashreplace`'e alıyor; ASCII olmayan proje/model/görev adları artık
+  `UnicodeEncodeError` üretmiyor. Tüm `--json` çıktıları `ensure_ascii=True`.
+- **Bozuk runlog değerlerinde çökme:** `summarize` ve `kokpit runs` liste/sözlük/metin
+  gibi kaymış değerlerde çökmüyor; `true` bir maliyet (1.0) veya token sayısı (1) olarak
+  sayılmıyor, `"0.50"` metni "bilinmiyor" olarak kalıyor.
+- **NaN/Infinity maliyet ve token:** `costUSD: NaN` artık kayıtlı maliyet sayılmıyor
+  (rapor `$nan` yazmıyor, JSON geçerli kalıyor); sonsuz token sayıları `int()` taşması
+  yerine 0 olarak ele alınıyor.
+- **Tek bozuk dosya bütün yutumu durduruyordu:** veritabanının reddettiği dosya geri
+  alınıp `files_failed`'a yazılıyor, kalan dosyalar yükleniyor, watermark ilerlemiyor.
+- **Ham `duckdb` hataları:** kilitli/bozuk ambar dosyası artık traceback yerine tek
+  satırlık `kokpit: database error: ...` mesajı ve çıkış kodu 2 üretiyor.
+- **Kopyalanmış oturum klasörleri faturayı ikiye katlıyordu:** raporlar olayları
+  `event_id` başına tekilleştiriyor; kaynaktan silinen dosyaların satırları yutumda
+  ambardan düşüyor (`files_removed`).
+- **Yavaş yükleme:** olaylar 500'lük çok-satırlı `VALUES` deyimleriyle yazılıyor
+  (~1.2k satır/s → ~5k satır/s).
+- **Boş ortam değişkeni:** `KOKPIT_HOME=` / `KOKPIT_CLAUDE_DIR=` artık "ayarlanmamış"
+  demek; çalışma klasörüne dosya saçılmıyor.
+- **`--since` sınırları:** `0d`, `-1d` ve taşan pencereler (`9999999999999d`) artık
+  `OverflowError` yerine anlaşılır bir hata veriyor.
+- Metin tablolarındaki ve `kokpit runs` listesindeki kontrol karakterleri (ANSI kaçışı,
+  satır sonu, NUL, DEL) `?` ile değiştiriliyor: veri terminali sürükleyemez.
+
+### Değişti
+- `reports._cache_share` belgesi kesinleşti: oran `cache_read / (input + cache_read)`,
+  `cache_write` orana girmez (bkz. `docs/kurulum-windows.md` §5, ccusage farkı).
 
 ## [0.2.0] - 2026-08-19
 

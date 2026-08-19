@@ -305,6 +305,28 @@ def test_project_and_model_totals_reconcile(tmp_path: Path):
     con.close()
 
 
+# --- ayni olayin ikinci kopyasi ----------------------------------------------
+
+def test_a_copied_session_tree_is_not_counted_twice(tmp_path: Path):
+    """Regresyon: kok altindaki yedek klasoru her olayi iki kez sayip faturayi ikiye katliyordu."""
+    root = tmp_path / "projects"
+    shutil.copytree(FIXTURES, root)
+    shutil.copytree(FIXTURES, root / "yedek")  # ayni dosyalar, ayni event_id'ler
+    con = wh.connect(tmp_path / "k.duckdb")
+    wh.ingest_claude(con, root)
+    olaylar = _events(FIXTURES)
+    ham = con.execute("SELECT count(*) FROM raw_claude_events").fetchone()[0]
+    assert ham == 2 * len(olaylar)  # ambar iki kopyayi da tutar: silen taraf rapor degil
+
+    for rapor in (rp.daily(con, GENIS), rp.models(con, GENIS), rp.projects(con, GENIS)):
+        _assert_row(_toplam(rapor), olaylar)  # tek kopyanin toplamlari, iki kati degil
+
+    projeler = {r["project"]: r for r in rp.projects(con, GENIS)}
+    assert set(projeler) == {ORNEK, DENEME}  # "yedek" kovasi hic olusmaz
+    assert projeler[ORNEK]["sessions"] == 2  # oturum sayimi da tekillestirilmis
+    con.close()
+
+
 # --- runs_overview -----------------------------------------------------------
 
 def test_runs_overview_summarizes_fact_runs(tmp_path: Path):
