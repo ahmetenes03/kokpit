@@ -39,6 +39,11 @@ def export_path() -> Path:
     return kokpit_home() / "export.json"
 
 
+def dashboard_path() -> Path:
+    """Default target of ``kokpit dashboard``; ``--out`` sends the page anywhere else."""
+    return kokpit_home() / "dashboard.html"
+
+
 def evals_tasks_dir() -> Path:
     """Golden set root the eval runner reads. ``KOKPIT_EVALS_DIR`` or ``./evals/tasks``.
 

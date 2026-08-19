@@ -84,9 +84,17 @@ the network *through that subprocess*. The exception's scope is exactly that com
 other command spawns anything, and the test suite never does (trials in tests run a
 recorded fake selected via `KOKPIT_CLAUDE_BIN`).
 
+## v0.3 addendum — dashboard
+
+- `kokpit dashboard` renders the export document into one self-contained HTML page:
+  inline SVG built in Python (testable geometry), data/styles/tooltip script baked in,
+  zero external requests. Read-only and atomic like `export`; honesty markers travel
+  unchanged from the reports; every data-sourced string is HTML-escaped. Dataviz rules
+  applied (single-hue marks, hairline grid, table-view twin per chart, hover layer,
+  light/dark from the validated palette).
+
 ## Explicit non-goals (v0.x)
 
-- No dashboard UI (v0.3 slice in progress — dataviz rules apply).
 - No Codex/Hermes parsers yet (roadmap: docs/mimari.md). RunRecord.meta stays in JSONL, not warehoused.
 - Eval v0 cuts on purpose: no LLM-as-judge, no trajectory replay, no multi-turn sessions,
   no parallel trials, no CI wiring, no `json_schema` assertion type

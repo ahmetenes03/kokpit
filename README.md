@@ -17,18 +17,19 @@ Bağımlılık listesi: Python stdlib + DuckDB.
 ```
 $ pip install -e ".[dev]"
 $ kokpit --help
-usage: kokpit [-h] {log,runs,summary,ingest,report,export,eval,vacuum} ...
+usage: kokpit [-h] {log,runs,summary,ingest,report,export,dashboard,eval,vacuum} ...
 
 Personal agentic engineering cockpit
 
 positional arguments:
-  {log,runs,summary,ingest,report,export,eval,vacuum}
+  {log,runs,summary,ingest,report,export,dashboard,eval,vacuum}
     log                 append one run record
     runs                list runs, newest first
     summary             aggregate stats over runs
     ingest              load runlog + Claude Code sessions into the warehouse
     report              aggregates over the warehouse
     export              write every report into one JSON document
+    dashboard           render the reports into one self-contained HTML page
     eval                run the golden set through `claude -p` and grade it
     vacuum              prune rows whose session files are gone from disk
 ```
@@ -211,6 +212,25 @@ kurulmamış bir ağaçtan çalışıyorsa `unknown`), `days` ve `reports` → `
   biçim verir.
 - Dışa aktarma **salt-okunur** bir işlemdir: `ingest`'in aksine runlog'a kendi kaydını
   yazmaz — dakikada bir yenilenen bir pano runlog'u şişirmesin diye.
+
+### Pano
+
+```
+$ kokpit dashboard [--days 30] [--out PATH] [--open]
+out       /tmp/kokpit-demo/dashboard.html
+          30 days: daily 9, models 4, projects 3, runs 1 rows
+          16,659 bytes, kokpit 0.3.0
+```
+
+`kokpit dashboard` export belgesini **kendi kendine yeten tek bir HTML sayfasına**
+çevirir: veri, stiller ve grafikler (inline SVG) dosyanın içindedir — sunucu yok, ağ
+isteği yok, CDN yok; dosyayı tarayıcıda açmak yeter (`--open` bunu senin yerine yapar).
+Sayfada dört KPI kutusu (maliyet, olay, cache payı, koşular), günlük maliyet sütun
+grafiği, cache payı çizgisi ve model/proje maliyet çubukları var; her grafiğin altında
+`tablo` ikizi, her markta hover/klavye tooltip'i bulunur. Maliyet dürüstlük işaretleri
+(`~`, `+?`) raporlardan aynen taşınır, yeniden hesaplanmaz. Açık/koyu tema sistem
+tercihine uyar. `export` gibi salt-okunurdur: runlog'a kayıt yazmaz, dosya atomik
+yazılır — pano hiçbir zaman yarım sayfa görmez.
 
 ## Eval koşucusu (regresyon radarı)
 

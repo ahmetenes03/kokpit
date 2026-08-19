@@ -44,6 +44,7 @@ nerede tanımlıysa oradan türetilir, ikinci bir yerde tekrar yazılmaz.
 | `pricing.py` | Fiyat tablosu + `estimate_cost`. Elle düzenlenir, ağa çıkmaz. |
 | `reports.py` | `daily` / `models` / `projects` / `runs_overview` / `evals_overview`. |
 | `evals.py` | Eval koşucusu: golden set keşfi/doğrulaması, `EVAL_RESULT_FIELDS` sözleşmesi, deterministik notlayıcılar, deneme başına bir `claude -p` alt süreci (SPEC'teki tek istisna). |
+| `dashboard.py` | Export belgesi → tek dosyalık HTML pano. SVG Python'da üretilir (test edilebilir geometri), veriden gelen her metin kaçışlanır, dış istek sıfır. |
 | `cli.py` | argparse + metin tablosu. İş mantığı yok. |
 
 ## Tasarım kararları
@@ -187,8 +188,9 @@ yazar; bu satırlar `report daily|models|projects`'e karışır (v0 sınırı, a
 
 ## Yol haritası (v0.3+)
 
-1. **Pano.** Her raporun `--json` çıktısı zaten makine-okunur; pano bu yüzeyin üstüne
-   oturacak, yeni bir veri yolu açılmayacak (dataviz kuralları geçerli).
+1. **Pano — v0.3'te indi** (`kokpit dashboard`). Söz verildiği gibi yeni veri yolu
+   açılmadı: sayfa `export_document`'in aynısını okur. Sonraki adım export'a `evals`
+   raporunu ekleyip panoda eval trendini göstermek olabilir.
 2. **Eval koşucusu — v0 indi.** Sıradaki adımlar tasarım taslağının kasıtlı kesintileri:
    ilk gerçek vakaların seçimi (sahiple), LLM-as-judge eşiği, eval trafiğinin kullanım
    raporlarından elenmesi.

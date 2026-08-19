@@ -60,6 +60,12 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - fact_eval_results şeması sözleşmeden; koşu başına DELETE+INSERT; report evals: pass_rate + pass^k (k görünür) + yalnız kayıtlı maliyet. 2 örnek şablon vaka + evals/README.
 - 256 test yeşil (-W error). Tuzak: kokpit_version() paket köküne taşındı (reports._version'dı) — test_export iki yerden güncellemek gerekti.
 
+## 2026-08-19 gündüz — Dilim 11 — pano (kokpit dashboard)
+- dashboard.py: export belgesi → tek dosyalık HTML; SVG Python'da (geometri pytest'te), JS yalnız tooltip katmanı, veriden gelen metin her yerde kaçışlı (enjeksiyon testi var). Dataviz disiplinleri: tek renk marklar (iş=magnitude), tablo ikizi, hover+klavye, açık/koyu referans paleti.
+- Kritik karar: JSON gömme yerine sunucu-tarafı SVG → </script> enjeksiyon yüzeyi hiç doğmadı, geometri test edilebilir oldu.
+- Duman: demo→ingest→dashboard 16.7KB sayfa; +? işareti fiyatlanamayan demo modelini KPI'da doğru taşıdı. Tuzak: PowerShell Select-String büyük/küçük duyarsız — Türkçe "okunan" kelimesi "NaN" kontrolüne yanlış pozitif verdi.
+- 268 test yeşil (-W error).
+
 ## 08:0x UTC+3 — Dilim 8 — export + eval tasarımı (kullanıcı döndü, döngü kapanıyor)
 - `kokpit export`: atomik yazım (tmp+os.replace), tek pencere, 14 test; toplam 211 yeşil.
 - docs/eval-tasarim-taslagi.md: v0 tasarım önerisi + sahiple tartışılacak 9 açık soru (en kritiği: ağa çıkma istisnası).

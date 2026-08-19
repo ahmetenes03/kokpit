@@ -6,6 +6,14 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
 ## [Yayınlanmamış]
 
 ### Eklendi
+- **`kokpit dashboard`** — export belgesini kendi kendine yeten tek bir HTML sayfasına
+  çevirir: inline SVG grafikler Python tarafında üretilir (geometri pytest ile test
+  edilir), veri/stil/tooltip betiği gömülüdür, hiçbir dış istek yoktur. Dört KPI kutusu,
+  günlük maliyet sütunları, cache payı çizgisi, model/proje maliyet çubukları; her
+  grafiğin `tablo` ikizi ve hover/klavye tooltip'i var. Maliyet işaretleri (`~`, `+?`)
+  raporlardan aynen taşınır; veriden gelen her metin HTML-kaçışlıdır (oturum dosyası
+  sayfaya script enjekte edemez). Açık/koyu tema sistem tercihini izler. `export` gibi
+  salt-okunur ve atomik; `--days`, `--out`, `--open`.
 - **Eval koşucusu v0** (`kokpit eval run|list`, `kokpit report evals`): depodaki golden
   set (`evals/tasks/`, vaka = `task.md` + `meta.json` + `expected/assertions.json` —
   YAML yerine JSON, stdlib kuralı) `claude -p --output-format json` alt süreçleriyle

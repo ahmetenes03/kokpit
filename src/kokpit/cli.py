@@ -12,12 +12,14 @@ from typing import Any, TextIO
 
 import duckdb
 
+from . import dashboard as db_page
 from . import evals as ev
 from . import reports as rp
 from . import runlog as rl
 from . import warehouse as wh
 from .paths import (
     claude_projects_dir,
+    dashboard_path,
     db_path,
     demo_marker,
     eval_runs_dir,
@@ -528,6 +530,50 @@ def _cmd_vacuum(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    """Render the export document into one self-contained HTML page.
+
+    Same read-only contract as ``export``: asks the warehouse, writes one file
+    atomically, appends nothing to the runlog. The page needs no server and no
+    network — data, styles and the tooltip script are baked in, so it opens as a
+    plain file and keeps working offline.
+    """
+    con = _connect()
+    try:
+        document = rp.export_document(con, args.days)
+    finally:
+        con.close()
+    page = db_page.render(document)
+    path = Path(args.out) if args.out else dashboard_path()
+    _write_atomic_text(path, page)
+    rows = document["reports"]
+    print(f"out       {path}")
+    print(f"          {document['days']} days: "
+          + ", ".join(f"{name} {len(r)}" for name, r in rows.items()) + " rows")
+    print(f"          {path.stat().st_size:,} bytes, kokpit {document['kokpit_version']}")
+    if args.open:
+        import webbrowser
+        webbrowser.open(path.resolve().as_uri())
+    return 0
+
+
+def _write_atomic_text(path: Path, text: str) -> None:
+    """Same temp-file + ``os.replace`` dance as the export (see ``_write_atomic``):
+    a half-written page must never replace the last good one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
 # Control characters are stripped from every text cell: a project or task name is data, and
 # data must not move the cursor, clear the screen or colour the output. Tab survives (it is
 # whitespace, not an escape), DEL and everything below space become '?'.
@@ -626,6 +672,17 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--pretty", action="store_true",
                     help="indent the JSON for reading (default: compact, single line)")
     ex.set_defaults(func=_cmd_export)
+
+    dsh = sub.add_parser("dashboard",
+                         help="render the reports into one self-contained HTML page")
+    dsh.add_argument("--out", default=None,
+                     help="target file (default: $KOKPIT_HOME/dashboard.html)")
+    dsh.add_argument("--days", type=int, default=rp.EXPORT_DEFAULT_DAYS,
+                     help="one window for every panel, in whole UTC days, today included "
+                          f"(default: {rp.EXPORT_DEFAULT_DAYS})")
+    dsh.add_argument("--open", action="store_true",
+                     help="open the page in the default browser after writing")
+    dsh.set_defaults(func=_cmd_dashboard)
 
     ev_ = sub.add_parser("eval", help="run the golden set through `claude -p` and grade it")
     evsub = ev_.add_subparsers(dest="eval_command", required=True)

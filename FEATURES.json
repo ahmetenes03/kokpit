@@ -41,6 +41,6 @@
   },
   "V03_dashboard": {
     "desc": "kokpit dashboard: export belgesini gomulu tasiyan tek dosyalik HTML pano",
-    "status": "failing"
+    "status": "passing"
   }
 }
