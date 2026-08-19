@@ -190,7 +190,7 @@ komut çağırmak yerine bu dosyayı okur:
 $ kokpit export
 out       /tmp/kokpit-demo/export.json
           30 days: daily 2, models 4, projects 2, runs 1 rows
-          kokpit 0.2.0, 2,499 bytes
+          kokpit 0.3.0, 2,499 bytes
 ```
 
 Belgenin şekli: `generated_at` (ISO-8601 UTC damgası), `kokpit_version` (kurulu sürüm;
@@ -307,4 +307,4 @@ sayılmaz, fiyatlanmaz ve `+?` ile bildirilir.
 - `AGENTS.md` — bu depoda çalışacak ajanlar için kurallar
 - `SPEC.md` — kapsam ve hedef-dışı listesi; `CHANGELOG.md` — sürüm geçmişi
 
-Testler: `python -m pytest -q` (211 test). Yeşil değilse özellik "bitti" sayılmaz.
+Testler: `python -m pytest -q` (269 test). Yeşil değilse özellik "bitti" sayılmaz.

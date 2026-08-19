@@ -66,6 +66,11 @@ Bitiş: tüm özellikler passing VEYA İstanbul ~07:30 (UTC 04:30) → final inc
 - Duman: demo→ingest→dashboard 16.7KB sayfa; +? işareti fiyatlanamayan demo modelini KPI'da doğru taşıdı. Tuzak: PowerShell Select-String büyük/küçük duyarsız — Türkçe "okunan" kelimesi "NaN" kontrolüne yanlış pozitif verdi.
 - 268 test yeşil (-W error).
 
+## 2026-08-19 gündüz — Dilim 12 — 0.3.0 kesimi + uçtan uca duman + push
+- Sürüm 0.3.0 (pyproject + CHANGELOG kesimi); test/sürüm sayıları dokümanlarla eşitlendi.
+- Duman zinciri (demo→ingest→eval(fake)→report evals→dashboard→vacuum) KRİTİK yakaladı: KOKPIT_CLAUDE_BIN'deki göreli yol deneme cwd'sinde kayboluyordu → resolve anında mutlaklaştırma + regresyon testi. Ders: testlerdeki mutlak yol, dokümandaki göreli örneği hiç sınamamıştı.
+- 269 test yeşil (-W error). GitHub origin'e ilk push bu dilimle.
+
 ## 08:0x UTC+3 — Dilim 8 — export + eval tasarımı (kullanıcı döndü, döngü kapanıyor)
 - `kokpit export`: atomik yazım (tmp+os.replace), tek pencere, 14 test; toplam 211 yeşil.
 - docs/eval-tasarim-taslagi.md: v0 tasarım önerisi + sahiple tartışılacak 9 açık soru (en kritiği: ağa çıkma istisnası).

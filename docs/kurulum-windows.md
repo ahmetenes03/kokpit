@@ -90,6 +90,17 @@ kokpit report daily --json | Out-File -Encoding utf8 gunluk.json
 Maliyet sütunundaki `~` tahmin içerdiğini, `+?` bir kısmının hiç fiyatlanamadığını
 gösterir (bkz. README, "Maliyet nasıl hesaplanır").
 
+Görsel özet için pano — tek dosya, sunucu yok, tarayıcıda açılır:
+
+```powershell
+kokpit dashboard --open          # $KOKPIT_HOME\dashboard.html üretir ve açar
+```
+
+Eval koşucusu (`kokpit eval run`) gerçek `claude` CLI'ını çağırır; Windows'ta `claude`
+PATH'te bir `.cmd` shim'idir ve kendiliğinden bulunur. Bulunamazsa (ya da testteki gibi
+sahteyle koşmak istersen) `KOKPIT_CLAUDE_BIN` ayarla — düz yol ya da JSON argv listesi.
+Önce `kokpit eval run --dry-run` ile ne koşacağına bak; ayrıntı README "Eval koşucusu".
+
 ## 5. ccusage ile mutabakat
 
 Kabul kontrolü: kokpit'in sayıları [ccusage](https://ccusage.com) ile *kabaca* tutmalı.

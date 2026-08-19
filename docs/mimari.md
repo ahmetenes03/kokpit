@@ -155,7 +155,7 @@ yazar; bu satırlar `report daily|models|projects`'e karışır (v0 sınırı, a
 
 ## Test stratejisi
 
-- Kaynak modül başına bir test modülü; toplam 197 test (`python -m pytest -q`).
+- Kaynak modül başına bir test modülü; toplam 269 test (`python -m pytest -q`).
 - Fikstürler `tests/fixtures/claude_projects/` altında **sentetiktir** — depoda asla gerçek
   kullanıcı verisi bulunmaz. Kasten düşmancadır: yarım kesilmiş JSON satırı, nesne olmayan
   geçerli JSON, metin `costUSD`, `usage: null`, boş `usage`, uuid'siz girdi, naive ve

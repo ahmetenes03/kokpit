@@ -5,6 +5,12 @@ sürümleme: [Semantic Versioning](https://semver.org/lang/tr/).
 
 ## [Yayınlanmamış]
 
+(boş)
+
+## [0.3.0] - 2026-08-19
+
+Pano, eval koşucusu v0, dışa aktarma ve ambar bakımı.
+
 ### Eklendi
 - **`kokpit dashboard`** — export belgesini kendi kendine yeten tek bir HTML sayfasına
   çevirir: inline SVG grafikler Python tarafında üretilir (geometri pytest ile test

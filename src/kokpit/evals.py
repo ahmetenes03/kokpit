@@ -259,11 +259,28 @@ def resolve_claude_bin() -> list[str] | None:
             raise ValueError(f"KOKPIT_CLAUDE_BIN JSON listesi çözülemedi: {e}") from None
         if not (isinstance(cmd, list) and cmd and all(isinstance(c, str) for c in cmd)):
             raise ValueError("KOKPIT_CLAUDE_BIN listesi boş olmayan metinlerden oluşmalı")
-        return cmd
+        return [_absolutize(item) for item in cmd]
     if raw:
-        return [raw]
+        return [_absolutize(raw)]
     found = shutil.which("claude")
     return [found] if found else None
+
+
+def _absolutize(item: str) -> str:
+    """Pin a relative path in the command to *this* cwd, before any trial runs.
+
+    Each trial executes in its own scratch cwd, where ``tests/fake_claude.py`` names
+    nothing — a relative path that worked at resolve time would silently break in the
+    trial. Only items that exist as files here are touched; flags and PATH-resolved
+    names (``claude``) pass through unchanged.
+    """
+    path = Path(item)
+    try:
+        if not path.is_absolute() and path.is_file():
+            return str(path.resolve())
+    except OSError:  # pragma: no cover - unstatable name; treat as a plain argument
+        pass
+    return item
 
 
 def harness_version(bin_cmd: list[str]) -> str:

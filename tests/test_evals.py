@@ -150,6 +150,25 @@ def test_resolve_claude_bin_env_forms(monkeypatch):
     assert ev.resolve_claude_bin() is None
 
 
+def test_resolve_pins_relative_paths_before_trials_change_cwd(tmp_path: Path,
+                                                              monkeypatch):
+    """Regresyon: göreli `tests/fake_claude.py` deneme cwd'sinde hiçbir şeyi adlandırmaz;
+    duman testinde her deneme sessizce error'a düşmüştü. Çözüm: resolve anında sabitle."""
+    monkeypatch.chdir(FAKE.parent.parent)  # depo kökü: tests/fake_claude.py buradan görünür
+    monkeypatch.setenv("KOKPIT_CLAUDE_BIN",
+                       json.dumps([sys.executable, "tests/fake_claude.py"]))
+    cmd = ev.resolve_claude_bin()
+    assert Path(cmd[1]).is_absolute() and Path(cmd[1]).is_file()
+
+    monkeypatch.setenv("KOKPIT_CLAUDE_BIN", "claude")  # PATH adı dosya değil: dokunulmaz
+    assert ev.resolve_claude_bin() == ["claude"]
+
+    _vaka(tmp_path / "tasks", "001-goreli")
+    tasks, _ = ev.discover_tasks(tmp_path / "tasks")
+    ozet = ev.run_eval(tasks, tmp_path / "runs", cmd, trials=1)
+    assert ozet["rows"][0]["status"] == "pass"  # goreli yolla da deneme kosar
+
+
 def test_harness_version_comes_from_the_binary():
     assert ev.harness_version(FAKE_BIN) == "9.9.9 (fake-claude)"
     assert ev.harness_version([sys.executable, "boyle-bir-dosya-yok.py"]) == "unknown"

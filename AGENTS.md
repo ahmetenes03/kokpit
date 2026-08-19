@@ -24,7 +24,7 @@ Tests mirror modules one-to-one in `tests/`; synthetic session fixtures live in
 
 ```bash
 pip install -e ".[dev]"          # editable install + pytest
-python -m pytest -q              # 211 tests, must be green before anything is "done"
+python -m pytest -q              # 269 tests, must be green before anything is "done"
 
 # synthetic ~/.claude/projects tree when there is no real data (stdlib only, deterministic):
 python scripts/demo_data.py --out /tmp/kokpit-demo/projects --days 14 --seed 42
